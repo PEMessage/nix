@@ -3,7 +3,6 @@
   flake.modules.nixos."host.wsl" = { config, pkgs, ... }: {
     imports = [ inputs.wsl-binder.nixosModules.default ];
 
-    networking.hostName = "wsl";
     time.timeZone = "Asia/Shanghai";
 
     # Out-of-tree binder for Microsoft's kernel; loads via modprobe's `install`
@@ -30,12 +29,17 @@
 
   };
 
-  flake.nixosConfigurations.wsl = inputs.nixpkgs.lib.nixosSystem {
+  flake.modules.nixos."host.wsl-coal" = { ... }: {
+    networking.hostName = "wsl-coal";
+  };
+
+  flake.nixosConfigurations.wsl-coal = inputs.nixpkgs.lib.nixosSystem {
     system = "x86_64-linux";
     specialArgs = { inherit inputs; };
     modules = [
       ./_nixos/configuration.nix
       config.flake.modules.nixos."host.wsl"
+      config.flake.modules.nixos."host.wsl-coal"
       config.flake.modules.nixos.desktop
       config.flake.modules.nixos."user.nixos"
     ];
