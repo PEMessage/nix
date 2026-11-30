@@ -12,7 +12,7 @@
             noto-fonts-cjk-sans
             noto-fonts-cjk-serif
             cascadia-code
-            (pkgs.callPackage ../../pkgs/cascadia-next-sc.nix { })
+            (pkgs.callPackage ../../pkgs/_package/cascadia-next-sc.nix { })
           ];
 
           fontconfig.defaultFonts = {
