@@ -29,8 +29,15 @@
 
   };
 
+  # Every WSL distro shares the one NixOS-WSL machine config above; the
+  # per-host module only pins the hostname, so several distros can be
+  # registered side by side and each rebuilt with `--flake .#<host>`.
   flake.modules.nixos."host.wsl-coal" = { ... }: {
     networking.hostName = "wsl-coal";
+  };
+
+  flake.modules.nixos."host.wsl-beryl" = { ... }: {
+    networking.hostName = "wsl-beryl";
   };
 
   flake.nixosConfigurations.wsl-coal = inputs.nixpkgs.lib.nixosSystem {
@@ -40,6 +47,18 @@
       ./_nixos/configuration.nix
       config.flake.modules.nixos."host.wsl"
       config.flake.modules.nixos."host.wsl-coal"
+      config.flake.modules.nixos.desktop
+      config.flake.modules.nixos."user.nixos"
+    ];
+  };
+
+  flake.nixosConfigurations.wsl-beryl = inputs.nixpkgs.lib.nixosSystem {
+    system = "x86_64-linux";
+    specialArgs = { inherit inputs; };
+    modules = [
+      ./_nixos/configuration.nix
+      config.flake.modules.nixos."host.wsl"
+      config.flake.modules.nixos."host.wsl-beryl"
       config.flake.modules.nixos.desktop
       config.flake.modules.nixos."user.nixos"
     ];
