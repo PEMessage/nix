@@ -11,8 +11,10 @@
 { ... }:
 {
   perSystem =
-    { pkgs, ... }:
+    { pkgs, inputs', ... }:
     {
       packages.qemu-system-mps2 = pkgs.callPackage ./_package/qemu-system-mps2.nix { };
+
+      packages.honkai-star-rail = inputs'.aagl.packages.honkers-railway-launcher;
     };
 }
