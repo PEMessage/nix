@@ -3,18 +3,32 @@
 # default filter drops any path containing `/_`, so they are never loaded as
 # modules.
 #
-# Exposing the fork as a flake package (rather than a `systemPackages` entry)
-# keeps it opt-in:
+# Everything here is opt-in and lives outside `systemPackages`:
 #
 #   nix profile add .#qemu-system-mps2
 #   nix shell .#qemu-system-mps2
 { ... }:
 {
   perSystem =
-    { pkgs, inputs', ... }:
+    { pkgs, inputs', system, ... }:
+    let
+      # The Arm compilers are unfree, and flake-parts' `pkgs` has allowUnfree
+      # off. Re-import the same nixpkgs with it on; nothing else changes, so
+      # the derivations still match the ones used elsewhere in the flake.
+      pkgsUnfree = import pkgs.path {
+        inherit system;
+        config.allowUnfree = true;
+      };
+    in
     {
-      packages.qemu-system-mps2 = pkgs.callPackage ./_package/qemu-system-mps2.nix { };
+      packages = {
+        qemu-system-mps2 = pkgs.callPackage ./_package/qemu-system-mps2.nix { };
+        honkai-star-rail = inputs'.aagl.packages.honkers-railway-launcher;
 
-      packages.honkai-star-rail = inputs'.aagl.packages.honkers-railway-launcher;
+        # Arm Compiler 5 (armcc) and Arm Compiler for Embedded 6 (armclang).
+        # Proprietary, so not in nixpkgs; see the files for licensing notes.
+        arm-compiler-5 = pkgsUnfree.callPackage ./_package/arm-compiler-5.nix { };
+        arm-compiler-6 = pkgsUnfree.callPackage ./_package/arm-compiler-6.nix { };
+      };
     };
 }
