@@ -23,7 +23,11 @@
     {
       packages = {
         qemu-system-mps2 = pkgs.callPackage ./_package/qemu-system-mps2.nix { };
-        honkai-star-rail = inputs'.aagl.packages.honkers-railway-launcher;
+        # The launcher stays the cached aagl build; ./_package/hsr only adds
+        # our font fix next to it (see that file for the cache constraint).
+        honkai-star-rail = pkgs.callPackage ./_package/hsr {
+          launcher = inputs'.aagl.packages.honkers-railway-launcher;
+        };
 
         # Arm Compiler 5 (armcc) and Arm Compiler for Embedded 6 (armclang).
         # Proprietary, so not in nixpkgs; see the files for licensing notes.
