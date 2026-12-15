@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Print the DERP node JSON (with CertName and ports) logged by derper on
+# startup, ready to paste into the tailnet ACL derpMap.
+set -euo pipefail
+
+line=$(
+  journalctl -u tailscale-derper --no-pager -o cat 2>/dev/null |
+    grep -o '{.*"CertName".*}' |
+    tail -n 1
+) || true
+
+port=$(
+  journalctl -u tailscale-derper --no-pager -o cat 2>/dev/null |
+    sed -n 's/.*derper: serving on :\([0-9][0-9]*\) with TLS.*/\1/p' |
+    tail -n 1
+) || true
+
+if [ -z "${line:-}" ] || [ -z "${port:-}" ]; then
+  echo "derper-map-print: derper startup info not found in journalctl" >&2
+  exit 1
+fi
+
+python3 - "$line" "$port" <<'PY'
+import json, sys
+
+node = json.loads(sys.argv[1])
+port = int(sys.argv[2])
+node["DERPPort"] = port
+node["STUNPort"] = port
+print(json.dumps(node, separators=(",", ":")))
+PY

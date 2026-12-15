@@ -10,3 +10,7 @@ creation_rules:
     key_groups:
       - age:
           - *vm-citrine
+  - path_regex: hosts/vm-citrine/derper\.yaml$
+    key_groups:
+      - age:
+          - *vm-citrine

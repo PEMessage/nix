@@ -30,6 +30,18 @@
       # RETURN. Removing the tag breaks DNS again — do not "clean it up".
       # https://tailscale.com/docs/reference/cgnat-interoperability
 
+      # --- Self-hosted DERP relay -------------------------------------------
+      # The public IP and port are NOT in git: they live in ./derper.yaml,
+      # encrypted to this host's age key, and are read at runtime via sops-nix.
+      # verifyClients (default true) restricts the relay to nodes in this
+      # tailnet. After first start, pin the printed CertName in the tailnet ACL
+      # derpMap (journalctl -u tailscale-derper).
+      services.ipDerper = {
+        enable = true;
+        hostFile = config.sops.secrets."derper-host".path;
+        portFile = config.sops.secrets."derper-port".path;
+      };
+
       # --- SSH --------------------------------------------------------------
       # Listen on 18622 on all interfaces; the provider NAT-forwards its public
       # endpoint (:18622) to guest :18622. `openFirewall` defaults
@@ -75,6 +87,12 @@
       # only at onboard time (script/onboard.sh). See the secrets repo README.
       sops.defaultSopsFile = ./secret.yaml;
 
+      # DERP endpoint values (public IP + port) are encrypted to the same host
+      # key in a separate file, so they can be added without decrypting the
+      # main secret.yaml.
+      sops.secrets."derper-host".sopsFile = ./derper.yaml;
+      sops.secrets."derper-port".sopsFile = ./derper.yaml;
+
       # neededForUsers: read before users are created, so hashedPasswordFile
       # points at a file that already exists.
       sops.secrets."root-password-hash".neededForUsers = true;
@@ -94,6 +112,7 @@
       config.flake.modules.nixos.kernel
       config.flake.modules.nixos."user.pem"
       config.flake.modules.nixos.server
+      config.flake.modules.nixos.derper
     ];
   };
 }

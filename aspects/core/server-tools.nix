@@ -1,9 +1,5 @@
 # Extras for headless server hosts; imported by the `server` profile only, so a
 # workstation never pays for them.
-#
-# Mirrors the parts of v1's os/server.nix that have something to attach to in
-# main. v1 also pulled in derper / docker / services/compose, none of which are
-# ported yet.
 { ... }:
 {
   flake.aspects.server-tools = {
