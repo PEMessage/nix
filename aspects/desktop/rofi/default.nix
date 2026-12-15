@@ -24,16 +24,17 @@ in
 
         programs.rofi = {
           enable = true;
-          location = "center";
-          font = "Cascadia Code 12";
-          # only the window switcher is enabled; drun/run/ssh stay off.
-          modes = [ "window" ];
           # the theme is not written by home-manager: matugen renders it from
           # the Dux palette (see the matugen config below) so colors follow the
           # wallpaper. `dux` resolves to ~/.local/share/rofi/themes/dux.rasi.
           theme = "dux";
 
-          extraConfig = {
+          settings = {
+            # 0 is the center of Rofi's location enum.
+            location = 0;
+            font = "Cascadia Code 12";
+            # only the window switcher is enabled; drun/run/ssh stay off.
+            modes = [ "window" ];
             show-icons = true;
             # LinkIcons is the Dux-managed icon theme (icons aspect).
             icon-theme = "LinkIcons";
