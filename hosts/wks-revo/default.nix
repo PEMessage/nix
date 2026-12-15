@@ -68,6 +68,8 @@
   flake.modules.homeManager."host.wks-revo" = { ... }: {
     imports = [ config.flake.modules.homeManager.waynergy ];
 
+    home.stateVersion = "26.05";
+
     # Waynergy Synergy client (aspect app/waynergy).
     waynergy = {
       enable = true;

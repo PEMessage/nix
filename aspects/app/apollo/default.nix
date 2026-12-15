@@ -19,7 +19,13 @@
   flake.aspects.apollo.nixos =
     { lib, pkgs, ... }:
     let
-      apollo = inputs.apollo-flake.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs (old: {
+      # apollo-flake still lists the removed `pcre` package as a build input;
+      # Apollo only uses pcre2 (nixpkgs' sunshine package dropped pcre too).
+      apollo = (inputs.apollo-flake.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
+        pcre = null;
+      }).overrideAttrs (old: {
+        buildInputs = lib.filter (x: x != null) (old.buildInputs or [ ]);
+
         patches = (old.patches or [ ]) ++ [ ./apollo-linux-clipboard.patch ];
 
         # The patched code shells out to wl-paste/wl-copy. The apollo module

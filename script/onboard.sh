@@ -193,7 +193,7 @@ resolve_kexec() {
     # Kexec release follows the nixpkgs branch pinned in flake.nix, so the
     # bootstrap image and the installed system stay in step.
     RELEASE="$(sed -n 's/.*nixpkgs?ref=\([A-Za-z0-9._-]*\).*/\1/p' "$REPO/flake.nix" | sed -n '1p')"
-    RELEASE="${RELEASE:-nixos-26.05}"
+    RELEASE="${RELEASE:-nixos-26.11}"
 
     KEXEC="${KEXEC:-$WORK/nixos-kexec-installer-$ARCH.tar.gz}"
     KEXEC_URL="https://github.com/nix-community/nixos-images/releases/download/$RELEASE/nixos-kexec-installer-noninteractive-$ARCH.tar.gz"

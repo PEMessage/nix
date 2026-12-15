@@ -2,15 +2,15 @@
   description = "infra-v2: NixOS + home-manager (aspect-oriented)";
 
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-26.05";
+    nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-26.11";
     nixpkgs-unstable.url = "github:nixos/nixpkgs?ref=nixos-unstable";
 
     # Security-critical updates (currently the kernel); not followed by any
     # other input, so a CVE fix does not re-pin userland.
-    nixpkgs-small.url = "github:nixos/nixpkgs?ref=nixos-26.05-small";
+    nixpkgs-small.url = "github:nixos/nixpkgs?ref=nixos-26.11-small";
 
     nixos-wsl = {
-      url = "github:nix-community/NixOS-WSL";
+      url = "github:nix-community/NixOS-WSL/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -22,16 +22,8 @@
     };
 
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
-    };
-
-    # Only used for the odd module that has not landed in release-26.05 yet
-    # (currently `programs/pnpm.nix`); never imported as a whole module set.
-    # Follows nixpkgs-unstable, the branch this home-manager master targets.
-    home-manager-unstable = {
-      url = "github:nix-community/home-manager";
-      inputs.nixpkgs.follows = "nixpkgs-unstable";
     };
 
     nix-index-database = {
@@ -82,7 +74,7 @@
     };
 
     aagl = {
-      url = "github:ezKEa/aagl-gtk-on-nix/release-26.05";
+      url = "github:ezKEa/aagl-gtk-on-nix/release-26.11";
       inputs.nixpkgs.url = "github:nixos/nixpkgs/04607e1165ac22c5fde6dcc54c9e0b3c0487c555";
     };
 

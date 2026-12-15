@@ -1,7 +1,7 @@
 # Host-specific NixOS module for vm-citrine: volatile config (remote access,
 # network) plus the sops secrets wiring. The host imports it in
 # `flake.nixosConfigurations.vm-citrine` below, i.e. it enables itself.
-{ inputs, config, ... }:
+args@{ inputs, config, ... }:
 {
   flake.modules.nixos."host.vm-citrine" =
     { config, ... }:
@@ -100,7 +100,13 @@
 
       users.users.root.hashedPasswordFile = config.sops.secrets."root-password-hash".path;
       users.users.pem.hashedPasswordFile = config.sops.secrets."pem-password-hash".path;
+
+      home-manager.sharedModules = [ args.config.flake.modules.homeManager."host.vm-citrine" ];
     };
+
+  flake.modules.homeManager."host.vm-citrine" = { ... }: {
+    home.stateVersion = "26.05";
+  };
 
   flake.nixosConfigurations.vm-citrine = inputs.nixpkgs.lib.nixosSystem {
     system = "x86_64-linux";
