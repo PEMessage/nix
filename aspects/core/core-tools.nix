@@ -55,7 +55,10 @@
         ];
 
         # mesh VPN
-        services.tailscale.enable = true;
+        services.tailscale = {
+          enable = true;
+          package = pkgs.unstable.tailscale;
+        };
 
         home-manager.sharedModules = [ config.flake.modules.homeManager.core-tools ];
       };
