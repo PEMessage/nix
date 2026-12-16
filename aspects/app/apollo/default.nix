@@ -30,10 +30,12 @@
 
         # The patched code shells out to wl-paste/wl-copy. The apollo module
         # clears the systemd unit's PATH, so put wl-clipboard on the binary's
-        # PATH here.
-        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.makeWrapper ];
+        # PATH here. Use a binary wrapper (ELF), not a shell script: 26.11's
+        # ensure-wrapper-integrity rejects script wrappers as sources for the
+        # CAP_SYS_ADMIN security.wrappers.apollo wrapper.
+        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.makeBinaryWrapper ];
         postFixup = (old.postFixup or "") + ''
-          wrapProgram "$out/bin/sunshine" \
+          wrapProgramBinary "$out/bin/sunshine" \
             --prefix PATH : ${lib.makeBinPath [ pkgs.wl-clipboard ]}
         '';
       });

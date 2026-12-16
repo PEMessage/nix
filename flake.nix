@@ -51,7 +51,6 @@
 
     apollo-flake = {
       url = "github:angelus788/apollo-flake";
-      inputs.nixpkgs.follows = "nixpkgs";
     };
 
     fcitx5-themes-candlelight = {
