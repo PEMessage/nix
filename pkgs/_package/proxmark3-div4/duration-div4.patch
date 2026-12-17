@@ -1,0 +1,24 @@
+--- a/armsrc/BigBuf.c
++++ b/armsrc/BigBuf.c
+@@ -317,6 +317,9 @@
+         duration = (UINT32_MAX - timestamp_start) + timestamp_end;
+     }
+ 
++    // scale values to try and handle EMV better
++    duration /= 4;
++
+     if (duration > 0xFFFF) {
+         /*
+         if (g_dbglevel >= DBG_DEBUG) {
+--- a/client/src/cmdtrace.c
++++ b/client/src/cmdtrace.c
+@@ -540,6 +540,9 @@
+         return traceLen;
+     }
+ 
++    // adjust for big frames
++    duration *= 4;
++
+     // adjust for different time scales
+     if (protocol == ICLASS || protocol == ISO_15693) {
+         duration *= 32;

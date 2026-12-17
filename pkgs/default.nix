@@ -24,8 +24,12 @@
       packages = {
         qemu-system-mps2 = pkgs.callPackage ./_package/qemu-system-mps2.nix { };
         # Pinned with nixpkgs-multiverse so the client matches the flashed
-        # firmware (4.23346) regardless of the system nixpkgs version.
-        proxmark3 = inputs.nixpkgs-multiverse.multiverse.${system}.version "proxmark3" "4.23346";
+        # firmware (4.23346) regardless of the system nixpkgs version, plus the
+        # issue #1582 duration-scaling workaround (see
+        # ./_package/proxmark3-div4/default.nix).
+        proxmark3-div4 = pkgs.callPackage ./_package/proxmark3-div4 {
+          proxmark3 = inputs.nixpkgs-multiverse.multiverse.${system}.version "proxmark3" "4.23346";
+        };
         # The launcher stays the cached aagl build; ./_package/hsr only adds
         # our font fix next to it (see that file for the cache constraint).
         honkai-star-rail = pkgs.callPackage ./_package/hsr {
