@@ -80,6 +80,7 @@
     flake-parts.url = "github:hercules-ci/flake-parts";
     import-tree.url = "github:denful/import-tree";
     flake-aspects.url = "github:denful/flake-aspects";
+    nixpkgs-multiverse.url = "github:fzakaria/nixpkgs-multiverse";
   };
 
   nixConfig = {
