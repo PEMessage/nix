@@ -19,12 +19,16 @@
   flake.aspects.apollo.nixos =
     { lib, pkgs, ... }:
     let
-      # apollo-flake still lists the removed `pcre` package as a build input;
-      # Apollo only uses pcre2 (nixpkgs' sunshine package dropped pcre too).
-      apollo = (inputs.apollo-flake.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
+      # Build with our pkgs so glibc matches /run/opengl-driver; 26.11 dropped pcre.
+      apollo = (pkgs.callPackage "${inputs.apollo-flake.outPath}/apollo-package.nix" {
         pcre = null;
       }).overrideAttrs (old: {
         buildInputs = lib.filter (x: x != null) (old.buildInputs or [ ]);
+
+        # CMake 4.5 rejects Boost.Locale's source_group(TREE ...); IDE-only.
+        cmakeFlags = (old.cmakeFlags or [ ]) ++ [
+          "-DCMAKE_PROJECT_INCLUDE_BEFORE=${./cmake-no-source-group.cmake}"
+        ];
 
         patches = (old.patches or [ ]) ++ [ ./apollo-linux-clipboard.patch ];
 
