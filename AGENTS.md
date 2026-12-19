@@ -60,6 +60,7 @@ An aspect bundles one capability's **NixOS half** and **home-manager half**:
 | `profile/` | aggregation: bundles aspects into profiles |
 | `users/` | one aspect per user (`user.nixos`, `user.pem`) |
 | `hosts/` | per-host modules + `nixosConfigurations` entry |
+| `nixos-embedding/` | standalone OpenWrt-style embedded system builder (sibling of NixOS, not an aspect); own `AGENTS.md` |
 | `pkgs/` | local packages (`callPackage`) |
 | `script/` | ops scripts (e.g. `onboard.sh`) |
 | `secrets/` | checkout of the separate secrets repo — gitignored here |
