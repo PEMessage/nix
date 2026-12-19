@@ -19,8 +19,21 @@
   flake.aspects.apollo.nixos =
     { lib, pkgs, ... }:
     let
+      # Upstream still references the deprecated `xorg.<pkg>` package set, which
+      # warns on eval. Feed it the renamed top-level attrs under the old names.
+      xorg = {
+        libX11 = pkgs.libx11;
+        libxcb = pkgs.libxcb;
+        libXfixes = pkgs.libxfixes;
+        libXrandr = pkgs.libxrandr;
+        libXtst = pkgs.libxtst;
+        libXi = pkgs.libxi;
+        libXdmcp = pkgs.libxdmcp;
+      };
+
       # Build with our pkgs so glibc matches /run/opengl-driver; 26.11 dropped pcre.
       apollo = (pkgs.callPackage "${inputs.apollo-flake.outPath}/apollo-package.nix" {
+        inherit xorg;
         pcre = null;
       }).overrideAttrs (old: {
         buildInputs = lib.filter (x: x != null) (old.buildInputs or [ ]);
