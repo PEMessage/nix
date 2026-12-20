@@ -1,7 +1,10 @@
-{ inputs, config, ... }:
+{ inputs, config, ... }@args:
 {
   flake.modules.nixos."host.wsl" = { config, pkgs, ... }: {
-    imports = [ inputs.wsl-binder.nixosModules.default ];
+    imports = [
+      inputs.wsl-binder.nixosModules.default
+      args.config.flake.modules.nixos.wsl-resolvd
+    ];
 
     time.timeZone = "Asia/Shanghai";
 
