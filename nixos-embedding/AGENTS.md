@@ -12,6 +12,16 @@ BusyBox-class userland, read-only rootfs with persistent overlay, image-first
 deployment. The difference from OpenWrt is that everything is declared in Nix
 and built reproducibly on the host.
 
+## Current milestone
+
+Step 1 is deliberately tiny: `default.nix` calls `lib.evalModules` with
+`modules/base.nix`, which declares `embedding.hostname` and builds a rootfs
+tree at `config.system.build.rootfs` (`/etc/hostname` only). There is no
+target, kernel, initramfs, image or QEMU boot yet. The example configuration
+lives outside this library at `hosts/embedding-example/` and exposes
+`flake.embeddingConfigurations.embedding-example`. Later steps grow toward the
+layout below.
+
 ## Hard boundaries
 
 - **Do not import `nixpkgs/nixos/modules` or reuse NixOS options.** No
