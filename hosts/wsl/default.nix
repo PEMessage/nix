@@ -4,6 +4,7 @@
     imports = [
       inputs.wsl-binder.nixosModules.default
       args.config.flake.modules.nixos.wsl-resolvd
+      args.config.flake.modules.nixos.docker-loopback0-fix
     ];
 
     time.timeZone = "Asia/Shanghai";
