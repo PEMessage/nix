@@ -14,11 +14,15 @@ and built reproducibly on the host.
 
 ## Current milestone
 
-Step 1 is deliberately tiny: `default.nix` calls `lib.evalModules` with
-`modules/base.nix`, which declares `embedding.hostname` and builds a rootfs
-tree at `config.system.build.rootfs` (`/etc/hostname` only). There is no
-target, kernel, initramfs, image or QEMU boot yet. The example configuration
-lives outside this library at `hosts/embedding-example/` and exposes
+Step 1 is deliberately tiny: `default.nix` calls `lib.evalModules` with the
+core module list (`modules/module-list.nix`), which loads `etc.nix` (declares
+`embedding.etc`), `hostname.nix` (declares `embedding.hostname` and contributes
+`/etc/hostname`), `os-release.nix` (default `/etc/os-release`), and `base.nix`
+(upper-layer assembly building `config.system.build.rootfs`). The rootfs tree
+contains `/etc/hostname`, `/etc/os-release` and any other `embedding.etc.*`
+entries. There is no target, kernel, initramfs, image or QEMU boot yet. The
+example configuration lives outside this library at
+`hosts/embedding-example/` and exposes
 `flake.embeddingConfigurations.embedding-example`. Later steps grow toward the
 layout below.
 

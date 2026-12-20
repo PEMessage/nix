@@ -1,15 +1,8 @@
-# The first nixos-embedding module. A module has two halves:
-#   options: the schema (what may be configured)
-#   config:  definitions/implementations (what the system becomes)
-# This one declares one user-facing option and turns it into a rootfs tree.
+# Upper-layer system assembly: turn the merged options into a rootfs tree.
+# Feature modules (etc, hostname, os-release) own their options; this module
+# owns only the final artifact, analogous to NixOS' activation/top-level.nix.
 { config, lib, pkgs, ... }:
 {
-  options.embedding.hostname = lib.mkOption {
-    type = lib.types.str;
-    default = "embedding";
-    description = "Hostname written to /etc/hostname.";
-  };
-
   options.system.build.rootfs = lib.mkOption {
     type = lib.types.package;
     readOnly = true;
@@ -18,6 +11,12 @@
 
   config.system.build.rootfs = pkgs.runCommand "nixos-embedding-rootfs" { } ''
     mkdir -p $out/etc
-    printf '%s\n' ${lib.escapeShellArg config.embedding.hostname} > $out/etc/hostname
+    ${lib.concatStrings (
+      lib.mapAttrsToList (
+        name: text: ''
+          printf '%s' ${lib.escapeShellArg text} > "$out/etc/${name}"
+        ''
+      ) config.embedding.etc
+    )}
   '';
 }

@@ -14,14 +14,15 @@ in
     }:
     let
       pkgs = import nixpkgsPath { inherit system; };
+      baseModules = import ./modules/module-list.nix;
       evaluated = lib.evalModules {
         specialArgs = specialArgs // { inherit lib; };
         modules = [
           # Same idea as NixOS' eval-config.nix: make pkgs available to every
           # module as a regular argument (`{ config, lib, pkgs, ... }:`).
           { _module.args = { inherit pkgs; }; }
-          ./modules/base.nix
         ]
+        ++ baseModules
         ++ modules;
       };
     in
