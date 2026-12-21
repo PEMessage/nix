@@ -41,10 +41,23 @@
     home-manager.sharedModules = [ config.flake.modules.homeManager."host.wsl-coal" ];
   };
 
-  flake.modules.nixos."host.wsl-beryl" = { lib, ... }: {
+  flake.modules.nixos."host.wsl-beryl" = { lib, ... }@nixos: {
     networking.hostName = "wsl-beryl";
     system.stateVersion = lib.mkForce "26.05";
     home-manager.sharedModules = [ config.flake.modules.homeManager."host.wsl-beryl" ];
+
+    # Docker GPU access on WSL: the driver comes from the Windows host, so use
+    # CDI's WSL discovery (driver store + /dev/dxg) and a stub "driver" package
+    # instead of nvidia_x11, which would try to build a kernel module for a
+    # kernel WSL does not use.
+    hardware.nvidia.package = nixos.config.wsl.wslLib;
+    hardware.nvidia-container-toolkit = {
+      enable = true;
+      discovery-mode = "wsl";
+      suppressNvidiaDriverAssertion = true;
+      mount-nvidia-executables = false;
+      mount-nvidia-docker-1-directories = false;
+    };
   };
 
   flake.modules.homeManager."host.wsl-coal" = { ... }: {
