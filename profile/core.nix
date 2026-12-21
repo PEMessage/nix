@@ -6,5 +6,6 @@
     config.flake.modules.nixos.core-tools
     config.flake.modules.nixos.shell
     config.flake.modules.nixos.secrets
+    config.flake.modules.nixos.firewall
   ];
 }

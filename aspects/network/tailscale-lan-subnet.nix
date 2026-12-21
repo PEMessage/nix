@@ -62,25 +62,27 @@
         # LAN clients reach *other* 100.x via table 52 (routed, so forwarded by
         # ts-forward), but one for this host's own tailscale IP is delivered
         # locally: it enters INPUT on the LAN NIC and dies in nixos-fw, because
-        # only ts-input's `-i tailscale0 -j ACCEPT` would let it through. No LAN
+        # only ts-input's `iifname tailscale0` accept would let it through. No LAN
         # prefix needed: INPUT sees local deliveries only, and peers are routed,
-        # so `-d 100.64.0.0/10` here can only be one of our own tailnet addresses.
-        networking.firewall.extraCommands = ''
-          iptables -A nixos-fw ! -i ${config.services.tailscale.interfaceName} -d 100.64.0.0/10 -j ACCEPT
+        # so `ip daddr 100.64.0.0/10` here can only be one of our own tailnet addresses.
+        networking.firewall.extraInputRules = ''
+          iifname != "${config.services.tailscale.interfaceName}" ip daddr 100.64.0.0/10 accept
         '';
 
-        # FakeHTTP: disguise TCP as HTTP (needs root + nfnetlink_queue + iptables).
+        # FakeHTTP: disguise TCP as HTTP (needs root + nfnetlink_queue + nftables).
         systemd.services.fakehttp = {
           description = "FakeHTTP (obfuscate TCP as HTTP to bypass ISP throttling)";
           wantedBy = [ "multi-user.target" ];
           after = [ "network-online.target" ];
           wants = [ "network-online.target" ];
           path = [
-            pkgs.iptables
+            pkgs.nftables
             pkgs.kmod
           ];
           serviceConfig = {
-            ExecStart = "${pkgs.fakehttp}/bin/fakehttp -4 -i ${cfg.interface} -z -h ${cfg.fakeHost}";
+            # No `-z`: FakeHTTP uses nft by default, and iptables is
+            # unavailable while the ip_tables module is blacklisted.
+            ExecStart = "${pkgs.fakehttp}/bin/fakehttp -4 -i ${cfg.interface} -h ${cfg.fakeHost}";
             Restart = "always";
             RestartSec = "3s";
           };

@@ -103,13 +103,9 @@
           };
         };
 
-        networking.firewall.extraCommands = ''
-          derper_port="$(tr -d '[:space:]' < ${lib.escapeShellArg cfg.portFile})"
-          ip46tables -A nixos-fw -p tcp --dport "$derper_port" -j nixos-fw-accept
-          ip46tables -A nixos-fw -p udp --dport "$derper_port" -j nixos-fw-accept
-        '';
-
-        systemd.services.firewall.after = [ "sops-install-secrets.service" ];
+        # The listen port comes from an encrypted runtime file, so it is not
+        # known at eval time. Allow the service by cgroup instead of by port.
+        networking.firewall.allowedSystemdServices = [ "tailscale-derper" ];
       };
     };
 }
