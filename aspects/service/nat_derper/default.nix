@@ -4,7 +4,7 @@
 #   - The host has no public IP; the LAN router owns the public IPv4.
 #   - One supervisor process (`nat-derper run`) owns everything:
 #       * self-signed DNS-name certificate, pinned via CertName = sha256-raw:...
-#       * router mapping: NAT-PMP (natpmpc), then UPnP (upnpc) fallback
+#       * router mapping: NAT-PMP (natpmpc)
 #       * derper child process on the same TCP+UDP port
 #       * ACL derpMap sync via the Tailscale API when IPv4/ports/cert change
 #   - Clients dial the derpMap IPv4 field; HostName is only the TLS SNI/cert
@@ -20,9 +20,18 @@
       portMin = 30000;
       portMax = 32767;
 
-      tool = pkgs.writeScriptBin "nat-derper" ''
-        #!${pkgs.python3}/bin/python3
-        ${builtins.readFile ./_script/nat-derper}
+      hujsonPatch = pkgs.buildGoModule {
+        pname = "nat-derper-hujson-patch";
+        version = "0.1.0";
+        src = ./_script/hujson-patch;
+        proxyVendor = true;
+        vendorHash = "sha256-UewGxn1P05Eup6yE3Dwm3s0ujKL3NUDA4Fhz3+9NNVI=";
+      };
+
+      tool = pkgs.writeShellScriptBin "nat-derper" ''
+        export PYTHONDONTWRITEBYTECODE=1
+        export NAT_DERPER_HUJSON_PATCH_BIN="${hujsonPatch}/bin/hujson-patch"
+        exec ${pkgs.python3}/bin/python3 ${./_script/nat-derper} "$@"
       '';
     in
     {
@@ -134,7 +143,6 @@
           wants = [ "network-online.target" "tailscaled.service" ];
           path = [
             pkgs.python3
-            pkgs.miniupnpc
             pkgs.libnatpmp
             pkgs.iproute2
             pkgs.openssl

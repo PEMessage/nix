@@ -12,8 +12,8 @@ Minimal NAT-traversing Tailscale DERP relay. Independent of
    regenerated). Clients verify it by pinning
    `CertName: "sha256-raw:<cert DER SHA256>"`; it is **not** tied to the WAN IP.
 2. Maintains a TCP+UDP router mapping for `port` using **NAT-PMP**
-   (`natpmpc`), falling back to **UPnP** (`upnpc`), renewing every 120s and
-   re-reading the router's public IPv4.
+   (`natpmpc`), with a 1800s lease renewed every 300s and re-reading the
+   router's public IPv4 from the NAT-PMP response.
 3. Starts `derper` as a child process listening on the same TCP+UDP port with
    `-verify-clients`.
 4. When an auth file exists at `/var/lib/nat-derper/tailscale-api-token`,
@@ -22,17 +22,42 @@ Minimal NAT-traversing Tailscale DERP relay. Independent of
    code, and region name all use the hostname. Existing ACL entries are
    identified by `HostName` (stable across certificate renewals); if absent,
    the custom region ID picks the smallest unused value in 900-999. Thus
-   multiple hosts can coexist in one tailnet. Uses ETag `If-Match` and skips
-   the POST when the node is already up to date.
+   multiple hosts can coexist in one tailnet. Uses ETag `If-Match`, skips
+   the POST when the node is already up to date, and does not poll the API
+   while nothing changed.
 5. Writes `/run/nat-derper/state.json`; `nat-derper map` prints the derpMap
    node and `nat-derper status` prints the full state (including auth and ACL
    sync status).
 
 Why no NAT1 proxy: the TCP/UDP STUN-port-reuse proxy is a lot of moving parts
 (extra internal port, HTTP keepalive, TCP/UDP forwarding) and only works on
-true full-cone NAT1. Router mapping (NAT-PMP/UPnP) is simpler and already works
-on this network. If a future network is NAT1-only, add a separate helper, not
-more branches here.
+true full-cone NAT1. Router mapping (NAT-PMP) is simpler and already works
+on this network; UPnP is intentionally not implemented. If a future network
+needs UPnP or is NAT1-only, add a separate helper, not more branches here.
+
+## Code layout
+
+Single file `_script/nat-derper`, organized into sections:
+
+Generic, business-agnostic components:
+
+- process runner / managed child process
+- atomic, thread-safe JSON state file
+- local port availability / random port picker
+- self-signed ECDSA certificate manager
+- network detection + NAT-PMP port mapping and monitor
+- OAuth2 client-credentials token cache
+- Tailscale API client and credential file handling
+- HuJSON round-trip via the small Go helper in `_script/hujson-patch/`
+  (official `github.com/tailscale/hujson` Patch API: comments and trailing
+  commas are preserved; formatting is normalized with hujson Format)
+
+Business layer and composition:
+
+- DERP node model, ACL derpMap merge, derper invocation
+- `NatDerperService` composes certificate, port mapping monitor, ACL sync
+  worker and the derper child process
+- `run` / `status` / `map` / `login` CLI commands
 
 ## Setup
 
@@ -114,8 +139,9 @@ Notes:
   itself. Root is only needed for the normal `nixos-rebuild switch`.
 - Clients dial `IPv4` from the derpMap; `HostName` is only TLS SNI/cert name,
   so no public DNS/DDNS record is needed.
-- Tailscale ACL update replaces the whole policy file; the sync parses HuJSON
-  (comments accepted) but writes pretty-printed JSON when an update is posted,
-  so comments in the policy are not preserved after a sync.
+- Tailscale ACL update reads and posts HuJSON (`Accept`/`Content-Type:
+  application/hujson`); the Go helper patches only the `derpMap` entry with
+  the official `tailscale/hujson` Patch API, preserving comments in the rest
+  of the policy (formatting is normalized to HuJSON canonical style).
 - If the certificate is regenerated (expired / hostname changed), `nat-derper`
   restarts and the new `CertName` is synced automatically.

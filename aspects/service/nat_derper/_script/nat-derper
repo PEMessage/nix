@@ -1,72 +1,201 @@
 #!/usr/bin/env python3
-# Single-process NAT-traversing Tailscale DERP supervisor.
+# NAT-traversing Tailscale DERP relay supervisor.
 #
-# One service owns everything:
-#   - ensure a stable self-signed DNS-name cert (pinned via CertName sha256-raw)
-#   - maintain a TCP+UDP router mapping via NAT-PMP (natpmpc), then UPnP (upnpc)
-#   - run derper as a child process
-#   - keep the Tailscale ACL derpMap in sync when public IP/ports/cert change
-#   - write /run/nat-derper/state.json for `nat-derper map|status`
-#
-# Commands: nat-derper run | status | map | login
+# Single-file implementation organized into generic components (processes,
+# state, ports, OAuth, certificates, router port mapping, Tailscale API) and
+# a small business/composition layer.
+
 import base64
 import copy
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 import getpass
 import hashlib
 import json
+import logging
 import os
 import random
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from typing import Callable
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
 
-HOSTNAME = os.environ.get("NAT_DERPER_HOSTNAME", "derp.local")
-PORT = int(os.environ.get("NAT_DERPER_PORT", "23456"))
-PORT_MIN = int(os.environ.get("NAT_DERPER_PORT_MIN", "30000"))
-PORT_MAX = int(os.environ.get("NAT_DERPER_PORT_MAX", "32767"))
-RUNTIME_DIR = os.environ.get("NAT_DERPER_RUNTIME_DIR", "/run/nat-derper")
-DATA_DIR = os.environ.get("NAT_DERPER_DATA_DIR", "/var/lib/nat-derper")
-STATE_FILE = os.environ.get("NAT_DERPER_STATE_FILE", os.path.join(RUNTIME_DIR, "state.json"))
-CERT_DIR = os.path.join(DATA_DIR, "certs")
-TOKEN_FILE = os.environ.get("NAT_DERPER_TOKEN_FILE", os.path.join(DATA_DIR, "tailscale-api-token"))
-DERPER_BIN = os.environ.get("NAT_DERPER_BIN", "derper")
-
-API_BASE = os.environ.get("NAT_DERPER_TS_API_BASE", "https://api.tailscale.com").rstrip("/")
-TAILNET = os.environ.get("NAT_DERPER_TS_TAILNET", "-")
+logger = logging.getLogger("nat-derper")
 
 
-def set_node_name(name: str) -> None:
-    global NODE_NAME, REGION_ID, REGION_CODE, REGION_NAME
-    NODE_NAME = name
-    REGION_CODE = name
-    REGION_NAME = name
-    # Provisional until ACL sync allocates the smallest unused 900-999 ID
-    # (or reuses the region of an existing node with the same HostName).
-    REGION_ID = 900
+# ============================================================================
+# Settings (environment / CLI)
+# ============================================================================
+
+@dataclass(frozen=True)
+class Settings:
+    hostname: str
+    port: int
+    port_min: int
+    port_max: int
+    runtime_dir: str
+    data_dir: str
+    state_file: str
+    cert_dir: str
+    token_file: str
+    derper_bin: str
+    api_base: str
+    tailnet: str
+    node_name: str
+    hujson_patch_bin: str
+    lease: int = 1800
+    # Renew a 30 min NAT-PMP lease every 5 min (same TCP/UDP mapping, not a
+    # new port allocation).
+    renew: int = 300
+    retry: int = 30
+    sync_timeout: int = 30
+
+    def with_node_name(self, node_name: str) -> "Settings":
+        return replace(self, node_name=node_name)
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        env = os.environ.get
+        hostname = env("NAT_DERPER_HOSTNAME", "derp.local")
+        runtime_dir = env("NAT_DERPER_RUNTIME_DIR", "/run/nat-derper")
+        data_dir = env("NAT_DERPER_DATA_DIR", "/var/lib/nat-derper")
+        return cls(
+            hostname=hostname,
+            port=int(env("NAT_DERPER_PORT", "23456")),
+            port_min=int(env("NAT_DERPER_PORT_MIN", "30000")),
+            port_max=int(env("NAT_DERPER_PORT_MAX", "32767")),
+            runtime_dir=runtime_dir,
+            data_dir=data_dir,
+            state_file=env("NAT_DERPER_STATE_FILE", os.path.join(runtime_dir, "state.json")),
+            cert_dir=os.path.join(data_dir, "certs"),
+            token_file=env(
+                "NAT_DERPER_TOKEN_FILE",
+                os.path.join(data_dir, "tailscale-api-token"),
+            ),
+            derper_bin=env("NAT_DERPER_BIN", "derper"),
+            api_base=env("NAT_DERPER_TS_API_BASE", "https://api.tailscale.com").rstrip("/"),
+            tailnet=env("NAT_DERPER_TS_TAILNET", "-"),
+            node_name=env("NAT_DERPER_NODE_NAME", hostname),
+            hujson_patch_bin=env("NAT_DERPER_HUJSON_PATCH_BIN", "hujson-patch"),
+        )
 
 
-set_node_name(os.environ.get("NAT_DERPER_NODE_NAME", HOSTNAME))
+# ============================================================================
+# Generic process helpers
+# ============================================================================
 
-LEASE = 3600
-RENEW = 120
-RETRY = 30
-SYNC_TIMEOUT = 30
+def run(cmd: list[str], timeout: float = 15.0, input_text: str | None = None) -> tuple[int, str, str]:
+    try:
+        p = subprocess.run(
+            cmd,
+            input=input_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return p.returncode, p.stdout, p.stderr
+    except Exception as e:
+        return 255, "", str(e)
 
 
-def log(msg: str) -> None:
-    print(f"nat-derper: {msg}", flush=True)
+class ChildProcess:
+    """Small managed subprocess wrapper."""
+
+    def __init__(self, argv: list[str]):
+        self.argv = argv
+        self.proc: subprocess.Popen | None = None
+
+    def start(self) -> None:
+        self.proc = subprocess.Popen(self.argv)
+
+    def poll(self) -> int | None:
+        if self.proc is None:
+            return None
+        return self.proc.poll()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        if self.proc is None:
+            return
+        if self.proc.poll() is not None:
+            return
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
 
 
-def port_is_free(port: int) -> bool:
+# ============================================================================
+# Generic atomic state file
+# ============================================================================
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class AtomicJsonState:
+    """Thread-safe JSON state file, rewritten atomically on every update."""
+
+    def __init__(self, path: str, mode: int = 0o644):
+        self.path = path
+        self.mode = mode
+        self._lock = threading.RLock()
+        self._data: dict = {}
+
+    def initialize(self, data: dict) -> None:
+        with self._lock:
+            self._data = copy.deepcopy(data)
+            self._write_locked()
+
+    def update(self, **changes) -> None:
+        with self._lock:
+            self._data.update(copy.deepcopy(changes))
+            self._write_locked()
+
+    def get(self, key: str, default=None):
+        with self._lock:
+            return copy.deepcopy(self._data.get(key, default))
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return copy.deepcopy(self._data)
+
+    def unlink(self) -> None:
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+    def _write_locked(self) -> None:
+        parent = os.path.dirname(self.path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        data = copy.deepcopy(self._data)
+        data["updated_at"] = utc_now_iso()
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, sort_keys=True)
+            f.write("\n")
+        os.chmod(tmp, self.mode)
+        os.replace(tmp, self.path)
+
+
+# ============================================================================
+# Generic port selection
+# ============================================================================
+
+def is_port_free(port: int) -> bool:
     socks = []
     try:
         for fam, typ in (
@@ -97,97 +226,158 @@ def port_is_free(port: int) -> bool:
                 pass
 
 
-def choose_port() -> int:
+def pick_free_port(port_min: int, port_max: int, attempts: int = 256) -> int:
     rng = random.SystemRandom()
-    for _ in range(256):
-        p = rng.randint(PORT_MIN, PORT_MAX)
-        if port_is_free(p):
-            return p
-    raise RuntimeError(f"no free port in random range {PORT_MIN}-{PORT_MAX}")
+    for _ in range(attempts):
+        port = rng.randint(port_min, port_max)
+        if is_port_free(port):
+            return port
+    raise RuntimeError(f"no free port in random range {port_min}-{port_max}")
 
 
-def iso_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+# ============================================================================
+# Generic OAuth2 client credentials
+# ============================================================================
+
+class OAuthClientCredentials:
+    """OAuth2 client_credentials token cache."""
+
+    def __init__(
+        self,
+        token_url: str,
+        client_id: str,
+        client_secret: str,
+        timeout: float = 20.0,
+    ):
+        self.token_url = token_url
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.timeout = timeout
+        self._token = ""
+        self._expires = 0.0
+
+    def get_token(self, force: bool = False) -> str:
+        if not force and self._token and time.time() < self._expires - 60:
+            return self._token
+        token, expires = self._exchange()
+        self._token = token
+        self._expires = expires
+        return token
+
+    def _exchange(self) -> tuple[str, float]:
+        basic = base64.b64encode(
+            f"{self.client_id}:{self.client_secret}".encode()
+        ).decode()
+        req = urllib.request.Request(
+            self.token_url,
+            data=urllib.parse.urlencode({"grant_type": "client_credentials"}).encode(),
+            headers={
+                "Authorization": "Basic " + basic,
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            data = json.load(resp)
+        token = data.get("access_token", "")
+        if not token:
+            raise RuntimeError("OAuth token response had no access_token")
+        ttl = float(data.get("expires_in") or 3600)
+        return token, time.time() + ttl
 
 
-def run(cmd: list[str], timeout: float = 15) -> tuple[int, str, str]:
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-        return p.returncode, p.stdout, p.stderr
-    except Exception as e:
-        return 255, "", str(e)
+# ============================================================================
+# Generic self-signed certificate manager
+# ============================================================================
+
+@dataclass(frozen=True)
+class Certificate:
+    domain: str
+    cert_path: str
+    key_path: str
+    pin: str
 
 
-# ---------------------------------------------------------------------------
-# State file
-# ---------------------------------------------------------------------------
+class SelfSignedCertificate:
+    """Manage a self-signed ECDSA certificate for one DNS name."""
 
-def write_state(shared: dict, lock: threading.RLock) -> None:
-    with lock:
-        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-        data = copy.deepcopy(shared)
-        data["updated_at"] = iso_now()
-        tmp = STATE_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, sort_keys=True)
-            f.write("\n")
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, STATE_FILE)
+    def __init__(
+        self,
+        directory: str,
+        domain: str,
+        *,
+        curve: str = "secp521r1",
+        days: int = 365,
+        renewal_notice_days: int = 30,
+    ):
+        self.directory = directory
+        self.domain = domain
+        self.curve = curve
+        self.days = days
+        self.renewal_notice_seconds = renewal_notice_days * 86400
 
+    @property
+    def cert_path(self) -> str:
+        return os.path.join(self.directory, self.domain + ".crt")
 
-def update_state(shared: dict, lock: threading.RLock, **kw) -> None:
-    with lock:
-        shared.update(kw)
-        write_state(shared, lock)
+    @property
+    def key_path(self) -> str:
+        return os.path.join(self.directory, self.domain + ".key")
 
+    def ensure(self) -> Certificate:
+        os.makedirs(self.directory, mode=0o750, exist_ok=True)
+        cert_file = self.cert_path
+        key_file = self.key_path
+        need_gen = not (os.path.isfile(cert_file) and os.path.isfile(key_file))
 
-# ---------------------------------------------------------------------------
-# Certificate (self-signed DNS-name cert, pinned by CertName = sha256-raw:...)
-# ---------------------------------------------------------------------------
+        if not need_gen:
+            rc, out, _ = run(["openssl", "x509", "-in", cert_file, "-noout", "-checkhost", self.domain])
+            if rc != 0 or "does match" not in out:
+                need_gen = True
+            rc, text, _ = run(["openssl", "x509", "-in", cert_file, "-noout", "-text"])
+            if rc != 0 or (self.curve not in text and "P-521" not in text):
+                need_gen = True
+            rc, _, _ = run(["openssl", "x509", "-in", cert_file, "-noout", "-checkend", "0"])
+            if rc != 0:
+                need_gen = True
+            rc, _, _ = run([
+                "openssl",
+                "x509",
+                "-in",
+                cert_file,
+                "-noout",
+                "-checkend",
+                str(self.renewal_notice_seconds),
+            ])
+            if rc != 0 and not need_gen:
+                logger.warning(
+                    "certificate for %s expires within %s days; renew it and restart the service",
+                    self.domain,
+                    self.renewal_notice_seconds // 86400,
+                )
 
-def cert_hash(cert_file: str) -> str:
-    p = subprocess.run(
-        ["openssl", "x509", "-in", cert_file, "-outform", "DER"],
-        capture_output=True,
-        timeout=10,
-        check=True,
-    )
-    return hashlib.sha256(p.stdout).hexdigest()
+        if need_gen:
+            self._generate(cert_file, key_file)
 
+        h = self._hash(cert_file)
+        return Certificate(
+            domain=self.domain,
+            cert_path=cert_file,
+            key_path=key_file,
+            pin=f"sha256-raw:{h}",
+        )
 
-CERT_CURVE = "secp521r1"
-
-
-def ensure_cert() -> str:
-    os.makedirs(CERT_DIR, mode=0o750, exist_ok=True)
-    cert_file = os.path.join(CERT_DIR, HOSTNAME + ".crt")
-    key_file = os.path.join(CERT_DIR, HOSTNAME + ".key")
-    need_gen = not (os.path.isfile(cert_file) and os.path.isfile(key_file))
-    if not need_gen:
-        rc, out, _ = run(["openssl", "x509", "-in", cert_file, "-noout", "-checkhost", HOSTNAME])
-        if rc != 0 or "does match" not in out:
-            need_gen = True
-        rc, text, _ = run(["openssl", "x509", "-in", cert_file, "-noout", "-text"])
-        if rc != 0 or (CERT_CURVE not in text and "P-521" not in text):
-            need_gen = True
-        rc, _, _ = run(["openssl", "x509", "-in", cert_file, "-noout", "-checkend", "0"])
-        if rc != 0:
-            need_gen = True
-        rc, _, _ = run(["openssl", "x509", "-in", cert_file, "-noout", "-checkend", "2592000"])
-        if rc != 0 and not need_gen:
-            log(f"certificate for {HOSTNAME} expires within 30 days; renew it and restart the service")
-
-    if need_gen:
-        tmpdir = tempfile.mkdtemp(prefix=".cert.", dir=CERT_DIR)
+    def _generate(self, cert_file: str, key_file: str) -> None:
+        tmpdir = tempfile.mkdtemp(prefix=".cert.", dir=self.directory)
         try:
             crt_tmp = os.path.join(tmpdir, "cert")
             key_tmp = os.path.join(tmpdir, "key")
             rc, out, err = run([
                 "openssl", "req", "-x509", "-newkey", "ec",
-                "-pkeyopt", f"ec_paramgen_curve:{CERT_CURVE}", "-nodes",
-                "-days", "365",
-                "-subj", f"/CN={HOSTNAME}",
-                "-addext", f"subjectAltName=DNS:{HOSTNAME}",
+                "-pkeyopt", f"ec_paramgen_curve:{self.curve}", "-nodes",
+                "-days", str(self.days),
+                "-subj", f"/CN={self.domain}",
+                "-addext", f"subjectAltName=DNS:{self.domain}",
                 "-addext", "basicConstraints=critical,CA:FALSE",
                 "-addext", "keyUsage=critical,digitalSignature,keyEncipherment",
                 "-addext", "extendedKeyUsage=serverAuth",
@@ -199,290 +389,394 @@ def ensure_cert() -> str:
             os.chmod(crt_tmp, 0o644)
             os.replace(crt_tmp, cert_file)
             os.replace(key_tmp, key_file)
-            log(f"generated self-signed certificate for {HOSTNAME}")
+            logger.info("generated self-signed certificate for %s", self.domain)
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
-    h = cert_hash(cert_file)
-    return f"sha256-raw:{h}"
+    @staticmethod
+    def _hash(cert_file: str) -> str:
+        p = subprocess.run(
+            ["openssl", "x509", "-in", cert_file, "-outform", "DER"],
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        return hashlib.sha256(p.stdout).hexdigest()
 
 
-# ---------------------------------------------------------------------------
-# Router port mapping (NAT-PMP first, then UPnP)
-# ---------------------------------------------------------------------------
+# ============================================================================
+# Generic router port mapping
+# ============================================================================
 
-def detect_network() -> dict:
-    iface = gateway = local_ip = ""
-    rc, out, _ = run(["ip", "-4", "route", "show", "default"])
-    for line in out.splitlines():
-        m_dev = re.search(r"\bdev\s+(\S+)", line)
-        m_via = re.search(r"\bvia\s+(\S+)", line)
-        if not m_dev:
-            continue
-        iface = m_dev.group(1)
-        gateway = m_via.group(1) if m_via else ""
-        break
-    if not iface:
-        raise RuntimeError("cannot determine default route interface")
-    rc, out, _ = run(["ip", "-4", "-o", "addr", "show", "dev", iface, "scope", "global"])
-    m = re.search(r"\binet\s+([0-9.]+)/", out)
-    if m:
-        local_ip = m.group(1)
-    if not local_ip:
-        raise RuntimeError(f"no global IPv4 address on {iface}")
-    return {"interface": iface, "gateway": gateway, "local_ip": local_ip}
+@dataclass(frozen=True)
+class NetworkInfo:
+    interface: str
+    gateway: str
+    local_ip: str
 
 
-def router_public_ip(gateway: str) -> str:
-    if not gateway:
-        return ""
-    rc, out, _ = run(["natpmpc", "-g", gateway])
-    m = re.search(r"Public IP address\s*:\s*([0-9.]+)", out)
-    return m.group(1) if m else ""
+@dataclass(frozen=True)
+class MappingStatus:
+    ready: bool
+    message: str
+    network: NetworkInfo | None
+    public_ip: str
+    method: str | None
 
 
-def natpmp_map(gateway: str, proto: str, lease: int) -> tuple[bool, str]:
-    if not gateway:
-        return False, ""
-    rc, out, err = run(
-        ["natpmpc", "-g", gateway, "-a", str(PORT), str(PORT), proto, str(lease)]
-    )
-    ok = rc == 0 and re.search(
-        rf"Mapped public port {PORT} protocol {proto} to local port {PORT}", out
-    ) is not None
-    if not ok:
-        log(f"natpmp {proto} failed: {err.strip() or out.strip()}")
-    m = re.search(r"Public IP address\s*:\s*([0-9.]+)", out)
-    return ok, (m.group(1) if m else "")
+class RouterPortMapper:
+    """Detect the default network and maintain NAT-PMP TCP+UDP mappings."""
 
+    def __init__(self, port: int, lease: int = 1800):
+        self.port = port
+        self.lease = lease
+        self._active_network: NetworkInfo | None = None
 
-def natpmp_del(gateway: str, proto: str) -> None:
-    if gateway:
-        run(["natpmpc", "-g", gateway, "-a", str(PORT), str(PORT), proto, "0"], timeout=8)
+    def detect_network(self) -> NetworkInfo:
+        iface = gateway = local_ip = ""
+        rc, out, _ = run(["ip", "-4", "route", "show", "default"])
+        for line in out.splitlines():
+            m_dev = re.search(r"\bdev\s+(\S+)", line)
+            m_via = re.search(r"\bvia\s+(\S+)", line)
+            if not m_dev:
+                continue
+            iface = m_dev.group(1)
+            gateway = m_via.group(1) if m_via else ""
+            break
+        if not iface:
+            raise RuntimeError("cannot determine default route interface")
+        rc, out, _ = run(["ip", "-4", "-o", "addr", "show", "dev", iface, "scope", "global"])
+        m = re.search(r"\binet\s+([0-9.]+)/", out)
+        if m:
+            local_ip = m.group(1)
+        if not local_ip:
+            raise RuntimeError(f"no global IPv4 address on {iface}")
+        return NetworkInfo(interface=iface, gateway=gateway, local_ip=local_ip)
 
+    def public_ip(self, gateway: str) -> str:
+        if not gateway:
+            return ""
+        rc, out, _ = run(["natpmpc", "-g", gateway])
+        m = re.search(r"Public IP address\s*:\s*([0-9.]+)", out)
+        return m.group(1) if m else ""
 
-def upnp_map(iface: str, local_ip: str, proto: str, lease: int) -> tuple[bool, str]:
-    rc, out, err = run([
-        "upnpc", "-m", iface, "-e", "nat-derper",
-        "-a", local_ip, str(PORT), str(PORT), proto, str(lease),
-    ], timeout=20)
-    ok = rc == 0 and "redirected to internal" in out
-    if not ok:
-        log(f"upnp {proto} failed: {err.strip() or out.strip()} (multicast may be blocked by a TUN proxy)")
-        return False, ""
-    m = re.search(r"ExternalIPAddress\s*=\s*([0-9.]+)", out)
-    return True, (m.group(1) if m else "")
+    def _natpmp_map(self, gateway: str, proto: str) -> tuple[bool, str]:
+        if not gateway:
+            return False, ""
+        rc, out, err = run([
+            "natpmpc", "-g", gateway, "-a", str(self.port), str(self.port), proto, str(self.lease),
+        ])
+        ok = rc == 0 and re.search(
+            rf"Mapped public port {self.port} protocol {proto} to local port {self.port}", out
+        ) is not None
+        if not ok:
+            logger.warning("natpmp %s failed: %s", proto, err.strip() or out.strip())
+        m = re.search(r"Public IP address\s*:\s*([0-9.]+)", out)
+        return ok, (m.group(1) if m else "")
 
+    def _natpmp_delete(self, gateway: str, proto: str) -> None:
+        if gateway:
+            run(["natpmpc", "-g", gateway, "-a", str(self.port), str(self.port), proto, "0"], timeout=8)
 
-def upnp_del(iface: str, proto: str) -> None:
-    if iface:
-        run(["upnpc", "-m", iface, "-d", str(PORT), proto], timeout=12)
-
-
-def cleanup_mapping(method: str, net: dict) -> None:
-    if not net:
-        return
-    try:
-        if method == "natpmp":
-            natpmp_del(net.get("gateway", ""), "TCP")
-            natpmp_del(net.get("gateway", ""), "UDP")
-        elif method == "upnp":
-            upnp_del(net.get("interface", ""), "TCP")
-            upnp_del(net.get("interface", ""), "UDP")
-    except Exception:
-        pass
-
-
-def try_mapping(method: str, net: dict) -> str:
-    if method == "natpmp":
-        ok_tcp, ip = natpmp_map(net["gateway"], "TCP", LEASE)
+    def ensure(self, network: NetworkInfo) -> str:
+        ok_tcp, ip = self._natpmp_map(network.gateway, "TCP")
         if not ok_tcp:
             return ""
-        ok_udp, ip_udp = natpmp_map(net["gateway"], "UDP", LEASE)
+        ok_udp, ip_udp = self._natpmp_map(network.gateway, "UDP")
         if not ok_udp:
-            cleanup_mapping("natpmp", net)
+            self._natpmp_delete(network.gateway, "TCP")
             return ""
-        return ip or ip_udp or router_public_ip(net["gateway"])
+        self._active_network = network
+        return ip or ip_udp or self.public_ip(network.gateway)
 
-    if method == "upnp":
-        ok_tcp, ip = upnp_map(net["interface"], net["local_ip"], "TCP", LEASE)
-        if not ok_tcp:
-            return ""
-        ok_udp, ip_udp = upnp_map(net["interface"], net["local_ip"], "UDP", LEASE)
-        if not ok_udp:
-            cleanup_mapping("upnp", net)
-            return ""
-        return ip or ip_udp or router_public_ip(net["gateway"])
+    def cleanup_active(self) -> str | None:
+        network = self._active_network
+        if network is not None:
+            try:
+                self._natpmp_delete(network.gateway, "TCP")
+                self._natpmp_delete(network.gateway, "UDP")
+            except Exception:
+                pass
+        self._active_network = None
+        return "natpmp" if network is not None else None
 
-    return ""
+
+class PortMappingMonitor:
+    """Background loop that keeps a router port mapping alive and reports changes."""
+
+    def __init__(
+        self,
+        mapper: RouterPortMapper,
+        *,
+        renew: int,
+        retry: int,
+        stop_event: threading.Event,
+        on_status: Callable[[MappingStatus], None],
+    ):
+        self.mapper = mapper
+        self.renew = renew
+        self.retry = retry
+        self.stop_event = stop_event
+        self.on_status = on_status
+
+    def run(self) -> None:
+        last_status: MappingStatus | None = None
+        try:
+            while not self.stop_event.is_set():
+                try:
+                    network = self.mapper.detect_network()
+                except Exception as e:
+                    logger.error("network detection failed: %s", e)
+                    self.stop_event.wait(self.retry)
+                    continue
+
+                public_ip = self.mapper.ensure(network)
+                if public_ip:
+                    status = MappingStatus(
+                        ready=True,
+                        message="mapped via natpmp",
+                        network=network,
+                        public_ip=public_ip,
+                        method="natpmp",
+                    )
+                    if status != last_status:
+                        self.on_status(status)
+                        last_status = status
+                    self.stop_event.wait(self.renew)
+                else:
+                    self.mapper.cleanup_active()
+                    status = MappingStatus(
+                        ready=False,
+                        message="no router mapping available (NAT-PMP failed)",
+                        network=network,
+                        public_ip=self.mapper.public_ip(network.gateway),
+                        method=None,
+                    )
+                    if status != last_status:
+                        self.on_status(status)
+                        last_status = status
+                    self.stop_event.wait(self.retry)
+        finally:
+            method = self.mapper.cleanup_active()
+            if method is not None:
+                logger.info("removed %s mapping on shutdown", method)
 
 
-def build_node(public_ip: str, cert_name: str) -> dict:
+# ============================================================================
+# Tailscale API / credentials
+# ============================================================================
+
+class AuthSkipped(Exception):
+    pass
+
+
+class TailscaleAuth:
+    """Read Tailscale API credentials (raw token or OAuth JSON) from a file."""
+
+    def __init__(self, token_file: str, api_base: str):
+        self.token_file = token_file
+        self.api_base = api_base.rstrip("/")
+        self._oauth_clients: dict[str, OAuthClientCredentials] = {}
+
+    @property
+    def oauth_token_url(self) -> str:
+        return f"{self.api_base}/api/v2/oauth/token"
+
+    def read(self) -> dict:
+        if not self.token_file:
+            return {"type": "disabled"}
+        try:
+            with open(self.token_file, encoding="utf-8") as f:
+                text = f.read().strip()
+        except FileNotFoundError:
+            return {"type": "missing", "path": self.token_file}
+        except Exception as e:
+            return {"type": "error", "message": f"cannot read auth file {self.token_file}: {e}"}
+        if not text:
+            return {"type": "missing", "path": self.token_file}
+        if text.startswith("{"):
+            try:
+                obj = json.loads(text)
+            except Exception as e:
+                return {"type": "error", "message": f"cannot parse auth file {self.token_file}: {e}"}
+            if obj.get("type") == "oauth" and obj.get("client_id") and obj.get("client_secret"):
+                return {
+                    "type": "oauth",
+                    "client_id": obj["client_id"],
+                    "client_secret": obj["client_secret"],
+                }
+            if obj.get("type") == "token" and obj.get("token"):
+                return {"type": "token", "token": obj["token"]}
+            return {"type": "error", "message": f"unrecognized auth file format in {self.token_file}"}
+        return {"type": "token", "token": text}
+
+    def describe(self) -> dict:
+        auth = self.read()
+        return {
+            "path": self.token_file,
+            "type": auth.get("type"),
+            "message": auth.get("message", ""),
+        }
+
+    def _oauth_client(self, client_id: str, client_secret: str) -> OAuthClientCredentials:
+        key = client_id + "\0" + client_secret
+        client = self._oauth_clients.get(key)
+        if client is None:
+            client = OAuthClientCredentials(self.oauth_token_url, client_id, client_secret)
+            self._oauth_clients[key] = client
+        return client
+
+    def exchange_oauth(self, client_id: str, client_secret: str) -> str:
+        return self._oauth_client(client_id, client_secret).get_token(force=True)
+
+    def get_access_token(self, force: bool = False) -> str:
+        auth = self.read()
+        typ = auth.get("type")
+        if typ == "disabled":
+            raise AuthSkipped("ACL sync disabled (no tailscaleApiTokenFile)")
+        if typ == "missing":
+            raise AuthSkipped(f"auth file {auth.get('path')} not found")
+        if typ == "error":
+            raise RuntimeError(auth.get("message", "invalid auth file"))
+        if typ == "token":
+            return auth["token"]
+        if typ == "oauth":
+            client = self._oauth_client(auth["client_id"], auth["client_secret"])
+            return client.get_token(force=force)
+        raise RuntimeError(f"unrecognized auth type {typ!r}")
+
+    def store_credentials(self, content: str) -> None:
+        path = self.token_file
+        if not path:
+            raise ValueError("auth file path is empty")
+        parent = os.path.dirname(path) or "/var/lib/nat-derper"
+        if not os.path.isdir(parent):
+            raise FileNotFoundError(parent)
+        tmp = None
+        try:
+            parent_gid = os.stat(parent).st_gid
+            fd, tmp = tempfile.mkstemp(prefix=".auth.", dir=parent)
+            try:
+                os.fchown(fd, -1, parent_gid)
+            except OSError:
+                pass
+            file_gid = os.fstat(fd).st_gid
+            os.fchmod(fd, 0o640 if file_gid == parent_gid else 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+            os.replace(tmp, path)
+            tmp = None
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+
+class TailscaleClient:
+    """Minimal Tailscale API client for the ACL/policy file."""
+
+    def __init__(self, api_base: str, tailnet: str = "-", timeout: float = 25.0):
+        self.api_base = api_base.rstrip("/")
+        self.tailnet = tailnet
+        self.timeout = timeout
+
+    def acl_url(self) -> str:
+        return f"{self.api_base}/api/v2/tailnet/{urllib.parse.quote(self.tailnet, safe='')}/acl"
+
+    def _request(
+        self,
+        method: str,
+        url: str,
+        token: str,
+        body: str | None = None,
+        headers=None,
+        *,
+        accept: str = "application/json",
+        content_type: str | None = None,
+    ):
+        hdrs = {"Authorization": "Bearer " + token, "Accept": accept}
+        if headers:
+            hdrs.update(headers)
+        data = None
+        if body is not None:
+            data = body.encode("utf-8")
+            hdrs.setdefault("Content-Type", content_type or "application/json")
+        req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+        return urllib.request.urlopen(req, timeout=self.timeout)
+
+    def fetch_acl(self, token: str) -> tuple[str, str]:
+        with self._request("GET", self.acl_url(), token, accept="application/hujson") as resp:
+            return resp.read().decode("utf-8"), resp.headers.get("ETag", "")
+
+    def upload_acl(self, token: str, body: str, etag: str = "") -> None:
+        headers = {"If-Match": etag} if etag else {}
+        with self._request(
+            "POST",
+            self.acl_url(),
+            token,
+            body=body,
+            headers=headers,
+            content_type="application/hujson",
+        ) as resp:
+            resp.read()
+
+    def validate_token(self, token: str) -> tuple[bool, str]:
+        try:
+            with self._request("GET", self.acl_url(), token) as resp:
+                resp.read()
+            return True, ""
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")[:300]
+            return False, f"HTTP {e.code}: {body}"
+        except Exception as e:
+            return False, str(e)
+
+
+# ============================================================================
+# DERP domain model and ACL sync
+# ============================================================================
+
+PROVISIONAL_REGION_ID = 900
+
+
+@dataclass(frozen=True)
+class DerpIdentity:
+    hostname: str
+    node_name: str
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    status: str  # "ok" | "skipped" | "error"
+    message: str
+    updated: bool = False
+
+
+def build_node(
+    identity: DerpIdentity,
+    port: int,
+    public_ip: str,
+    cert_pin: str,
+    region_id: int = PROVISIONAL_REGION_ID,
+) -> dict:
     return {
-        "Name": NODE_NAME,
-        "RegionID": REGION_ID,
-        "HostName": HOSTNAME,
+        "Name": identity.node_name,
+        "RegionID": region_id,
+        "HostName": identity.hostname,
         "IPv4": public_ip,
         "IPv6": "none",
-        "STUNPort": PORT,
-        "DERPPort": PORT,
-        "CertName": cert_name,
+        "STUNPort": port,
+        "DERPPort": port,
+        "CertName": cert_pin,
     }
 
 
-def mapping_loop(shared: dict, lock: threading.Lock, stop: threading.Event,
-                 sync_event: threading.Event, cert_name: str) -> None:
-    active = None
-    active_net = {}
-    last_node = None
-    while not stop.is_set():
-        net = {}
-        try:
-            net = detect_network()
-        except Exception as e:
-            log(f"network detection failed: {e}")
-            stop.wait(RETRY)
-            continue
-
-        result_ip = ""
-        method = ""
-        order = ([active] if active else [had for had in ("natpmp", "upnp") if had != active])
-        for candidate in order:
-            result_ip = try_mapping(candidate, net)
-            if result_ip:
-                method = candidate
-                break
-
-        if result_ip:
-            if active and active != method:
-                cleanup_mapping(active, active_net)
-            active, active_net = method, net
-            node = build_node(result_ip, cert_name)
-            if node != last_node:
-                log(f"mapped via {method}: {result_ip}:{PORT} (hostname {HOSTNAME})")
-                update_state(
-                    shared, lock,
-                    ready=True,
-                    message=f"mapped via {method}",
-                    hostname=HOSTNAME,
-                    port=PORT,
-                    interface=net["interface"],
-                    gateway=net["gateway"],
-                    local_ip=net["local_ip"],
-                    public_ip=result_ip,
-                    strategy=method,
-                    cert_name=cert_name,
-                    derp_map=node,
-                )
-                last_node = node
-                sync_event.set()
-            stop.wait(RENEW)
-        else:
-            if active:
-                cleanup_mapping(active, active_net)
-                active, active_net = None, {}
-            msg = "no router mapping available (NAT-PMP/UPnP failed)"
-            public_ip = router_public_ip(net.get("gateway", ""))
-            if last_node is not None or shared.get("ready") or shared.get("message") != msg:
-                log(msg + "; retrying")
-                update_state(
-                    shared, lock,
-                    ready=False,
-                    message=msg,
-                    hostname=HOSTNAME,
-                    port=PORT,
-                    interface=net["interface"],
-                    gateway=net["gateway"],
-                    local_ip=net["local_ip"],
-                    public_ip=public_ip,
-                    strategy=None,
-                    cert_name=cert_name,
-                    derp_map=None,
-                )
-                last_node = None
-            stop.wait(RETRY)
-
-    if active:
-        cleanup_mapping(active, active_net)
-        log(f"removed {active} mapping on shutdown")
-
-
-# ---------------------------------------------------------------------------
-# Tailscale ACL sync (DDNS-like: update derpMap region/node via API)
-# ---------------------------------------------------------------------------
-
-def hujson_to_json(text: str) -> str:
-    out = []
-    i, n = 0, len(text)
-    in_str = esc = False
-    while i < n:
-        c = text[i]
-        if in_str:
-            out.append(c)
-            i += 1
-            if esc:
-                esc = False
-            elif c == "\\":
-                esc = True
-            elif c == '"':
-                in_str = False
-            continue
-        if c == '"':
-            in_str = True
-            out.append(c)
-            i += 1
-        elif c == "/" and i + 1 < n and text[i + 1] == "/":
-            i += 2
-            while i < n and text[i] not in "\r\n":
-                i += 1
-        elif c == "/" and i + 1 < n and text[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
-                i += 1
-            i += 2
-        else:
-            out.append(c)
-            i += 1
-
-    s = "".join(out)
-    res = []
-    i, n = 0, len(s)
-    in_str = esc = False
-    while i < n:
-        c = s[i]
-        if in_str:
-            res.append(c)
-            i += 1
-            if esc:
-                esc = False
-            elif c == "\\":
-                esc = True
-            elif c == '"':
-                in_str = False
-        elif c == '"':
-            in_str = True
-            res.append(c)
-            i += 1
-        elif c == ",":
-            j = i + 1
-            while j < n and s[j] in " \t\r\n":
-                j += 1
-            if j < n and s[j] in "}]":
-                i += 1
-            else:
-                res.append(c)
-                i += 1
-        else:
-            res.append(c)
-            i += 1
-    return "".join(res)
-
-
-def desired_node(node: dict) -> dict:
+def desired_node(node: dict, identity: DerpIdentity) -> dict:
     return {
-        "Name": node.get("Name", NODE_NAME),
-        "RegionID": int(node.get("RegionID", REGION_ID)),
-        "HostName": node["HostName"],
+        "Name": node.get("Name", identity.node_name),
+        "HostName": node.get("HostName", identity.hostname),
         "IPv4": node["IPv4"],
         "IPv6": node.get("IPv6", "none"),
         "STUNPort": int(node["STUNPort"]),
@@ -491,419 +785,384 @@ def desired_node(node: dict) -> dict:
     }
 
 
-def merge_policy(policy: dict, node: dict) -> tuple[dict, int]:
-    global REGION_ID
-    new = copy.deepcopy(policy)
-    derpmap = new.get("derpMap")
-    if derpmap is None:
-        derpmap = {}
-        new["derpMap"] = derpmap
-    if not isinstance(derpmap, dict):
-        raise ValueError("policy derpMap is not an object")
-    regions = derpmap.get("Regions")
-    if regions is None:
-        regions = {}
-        derpmap["Regions"] = regions
-    if not isinstance(regions, dict):
-        raise ValueError("policy derpMap.Regions is not an object")
+class HuJSONPatchTool:
+    """Thin wrapper around the Go helper using tailscale/hujson Patch."""
 
-    host_name = node.get("HostName", "")
-    if not host_name:
-        raise ValueError("node has no HostName")
+    def __init__(self, binary: str):
+        self.binary = binary
 
-    # Identify ourselves by HostName, not node name or CertName: CertName
-    # changes on certificate renewal, while HostName is the stable SNI name.
-    # This also lets an existing entry (e.g. old name `nat-derper`) be
-    # updated/renamed in place.
-    found_rkey = None
-    found_idx = None
-    found_rid = None
-    for rkey, region in regions.items():
-        if not isinstance(region, dict):
-            continue
-        nodes = region.get("Nodes")
-        if not isinstance(nodes, list):
-            continue
-        for idx, existing in enumerate(nodes):
-            if isinstance(existing, dict) and existing.get("HostName") == host_name:
-                found_rkey = rkey
-                found_idx = idx
-                try:
-                    found_rid = int(region.get("RegionID", rkey))
-                except (TypeError, ValueError):
-                    found_rid = int(rkey)
-                break
-        if found_rkey is not None:
-            break
-
-    if found_rkey is not None:
-        rid = found_rid
-        node = dict(node)
-        node["RegionID"] = rid
-        region = regions[found_rkey]
-        region["RegionID"] = rid
-        region["RegionCode"] = REGION_CODE
-        region["RegionName"] = REGION_NAME
-        nodes = region["Nodes"]
-        merged = dict(nodes[found_idx])
-        merged.update(node)
-        nodes[found_idx] = merged
-        REGION_ID = rid
-        return new, rid
-
-    # New node: pick the smallest unused custom region ID in 900-999.
-    used = set()
-    for rkey, region in regions.items():
+    def update_derp_node(self, policy: str, node: dict) -> tuple[str, int, bool]:
+        payload = json.dumps({"policy": policy, "node": node})
+        rc, out, err = run([self.binary], timeout=15, input_text=payload)
+        if rc != 0:
+            raise RuntimeError(err.strip() or out.strip() or f"hujson-patch exited {rc}")
         try:
-            used.add(int(rkey))
-        except (TypeError, ValueError):
-            pass
-        if isinstance(region, dict):
-            try:
-                used.add(int(region.get("RegionID")))
-            except (TypeError, ValueError):
-                pass
-    rid = next((r for r in range(900, 1000) if r not in used), None)
-    if rid is None:
-        raise ValueError("no unused custom DERP region ID in 900-999")
-
-    node = dict(node)
-    node["RegionID"] = rid
-    regions[str(rid)] = {
-        "RegionID": rid,
-        "RegionCode": REGION_CODE,
-        "RegionName": REGION_NAME,
-        "Nodes": [node],
-    }
-    REGION_ID = rid
-    return new, rid
-
-
-def api_request(method: str, url: str, token: str, body=None, headers=None):
-    hdrs = {"Authorization": "Bearer " + token, "Accept": "application/json"}
-    if headers:
-        hdrs.update(headers)
-    data = None
-    if body is not None:
-        data = body.encode("utf-8")
-        hdrs.setdefault("Content-Type", "application/json")
-    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-    return urllib.request.urlopen(req, timeout=25)
-
-
-_oauth_cache = {"key": "", "token": "", "expires": 0.0}
-
-
-class AuthSkipped(Exception):
-    pass
-
-
-def read_auth() -> dict:
-    if not TOKEN_FILE:
-        return {"type": "disabled"}
-    try:
-        with open(TOKEN_FILE, encoding="utf-8") as f:
-            text = f.read().strip()
-    except FileNotFoundError:
-        return {"type": "missing", "path": TOKEN_FILE}
-    except Exception as e:
-        return {"type": "error", "message": f"cannot read auth file {TOKEN_FILE}: {e}"}
-    if not text:
-        return {"type": "missing", "path": TOKEN_FILE}
-    if text.startswith("{"):
-        try:
-            obj = json.loads(text)
+            result = json.loads(out)
+            return str(result["policy"]), int(result["region_id"]), bool(result["changed"])
         except Exception as e:
-            return {"type": "error", "message": f"cannot parse auth file {TOKEN_FILE}: {e}"}
-        if obj.get("type") == "oauth" and obj.get("client_id") and obj.get("client_secret"):
-            return {"type": "oauth", "client_id": obj["client_id"], "client_secret": obj["client_secret"]}
-        if obj.get("type") == "token" and obj.get("token"):
-            return {"type": "token", "token": obj["token"]}
-        return {"type": "error", "message": f"unrecognized auth file format in {TOKEN_FILE}"}
-    return {"type": "token", "token": text}
+            raise RuntimeError(f"invalid hujson-patch output: {e}") from e
 
 
-def oauth_token_exchange(client_id: str, client_secret: str) -> tuple[str, float]:
-    basic = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
-    req = urllib.request.Request(
-        API_BASE + "/api/v2/oauth/token",
-        data=urllib.parse.urlencode({"grant_type": "client_credentials"}).encode(),
-        headers={
-            "Authorization": "Basic " + basic,
-            "Content-Type": "application/x-www-form-urlencoded",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.load(resp)
-    token = data.get("access_token", "")
-    if not token:
-        raise RuntimeError("OAuth token response had no access_token")
-    ttl = float(data.get("expires_in") or 3600)
-    return token, time.time() + ttl
-
-
-def get_access_token(force: bool = False) -> str:
-    auth = read_auth()
-    typ = auth.get("type")
-    if typ == "disabled":
-        raise AuthSkipped("ACL sync disabled (no tailscaleApiTokenFile)")
-    if typ == "missing":
-        raise AuthSkipped(f"auth file {auth.get('path')} not found")
-    if typ == "error":
-        raise RuntimeError(auth.get("message", "invalid auth file"))
-    if typ == "token":
-        return auth["token"]
-    if typ == "oauth":
-        key = auth["client_id"] + "\0" + auth["client_secret"]
-        if not force and _oauth_cache["key"] == key and time.time() < _oauth_cache["expires"] - 60:
-            return _oauth_cache["token"]
-        token, expires = oauth_token_exchange(auth["client_id"], auth["client_secret"])
-        _oauth_cache.update(key=key, token=token, expires=expires)
-        return token
-    raise RuntimeError(f"unrecognized auth type {typ!r}")
-
-
-def acl_url() -> str:
-    return f"{API_BASE}/api/v2/tailnet/{urllib.parse.quote(TAILNET, safe='')}/acl"
-
-
-def acl_sync_once(node: dict) -> tuple[str, str, bool]:
-    """Returns (status, message, updated). status: 'ok'|'skipped'|'error'."""
-    try:
-        token = get_access_token()
-    except AuthSkipped as e:
-        return "skipped", str(e), False
-    except Exception as e:
-        return "error", f"authentication failed: {e}", False
-
-    url = acl_url()
-    req_etag = ""
-    raw = ""
-    try:
-        with api_request("GET", url, token) as resp:
-            req_etag = resp.headers.get("ETag", "")
-            raw = resp.read().decode("utf-8")
-    except urllib.error.HTTPError as e:
-        if e.code == 401:
-            # Expired/revoked OAuth access token: refresh once.
-            try:
-                token = get_access_token(force=True)
-                with api_request("GET", url, token) as resp:
-                    req_etag = resp.headers.get("ETag", "")
-                    raw = resp.read().decode("utf-8")
-            except Exception as e2:
-                return "error", f"GET ACL failed: HTTP 401 and refresh failed: {e2}", False
-        else:
-            return "error", f"GET ACL failed: HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:300]}", False
-    except Exception as e:
-        return "error", f"GET ACL failed: {e}", False
-
-    try:
-        policy = json.loads(hujson_to_json(raw))
-        if not isinstance(policy, dict):
-            raise ValueError("root is not an object")
-        updated, rid = merge_policy(policy, desired_node(node))
-        node["RegionID"] = rid
-    except Exception as e:
-        return "error", f"cannot merge derpMap into ACL policy: {e}", False
-
-    if updated == policy:
-        return "ok", f"ACL already up to date ({node['IPv4']}:{node['DERPPort']})", False
-
-    headers = {"If-Match": req_etag} if req_etag else {}
-    try:
-        with api_request(
-            "POST", url, token,
-            body=json.dumps(updated, indent=2, ensure_ascii=False) + "\n",
-            headers=headers,
-        ) as resp:
-            resp.read()
-    except urllib.error.HTTPError as e:
-        return "error", f"POST ACL failed: HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:500]}", False
-    except Exception as e:
-        return "error", f"POST ACL failed: {e}", False
-    return "ok", f"updated ACL derpMap region {node['RegionID']} node {node['Name']} -> {node['IPv4']}:{node['DERPPort']}", True
-
-
-def acl_sync_loop(shared: dict, lock: threading.Lock, stop: threading.Event,
-                  sync_event: threading.Event) -> None:
-    last_synced = None
-    last_skip_log = 0.0
-    while not stop.is_set():
-        sync_event.wait(SYNC_TIMEOUT)
-        sync_event.clear()
-        if stop.is_set():
-            break
-        with lock:
-            node = copy.deepcopy(shared.get("derp_map")) if shared.get("ready") else None
-        if not node or node == last_synced:
-            continue
-        status, message, updated = acl_sync_once(node)
-        now = time.time()
-        if status == "skipped":
-            if now - last_skip_log > 300:
-                log(message)
-                last_skip_log = now
-            update_state(shared, lock, acl_sync={
-                "status": status, "message": message, "updated": False,
-                "at": iso_now(), "node": node,
-            })
-            continue
-        extra_state = {}
-        if status == "ok":
-            last_synced = node
-            extra_state = {"derp_map": node, "region_id": node["RegionID"]}
-            log(message)
-        else:
-            log(message)
-        update_state(shared, lock, acl_sync={
-            "status": status, "message": message, "updated": updated,
-            "at": iso_now(), "node": node,
-        }, **extra_state)
-
-
-# ---------------------------------------------------------------------------
-# Supervisor / CLI
-# ---------------------------------------------------------------------------
-
-def run_supervisor() -> int:
-    global PORT
-    os.makedirs(RUNTIME_DIR, exist_ok=True)
-    os.makedirs(DATA_DIR, mode=0o750, exist_ok=True)
-
-    if PORT == 0:
-        try:
-            PORT = choose_port()
-        except Exception as e:
-            log(f"port selection failed: {e}")
-            return 1
-        log(f"selected random high port {PORT}")
-
-    stop = threading.Event()
-    sync_event = threading.Event()
-    lock = threading.RLock()
-    shared = {
-        "ready": False,
-        "message": "starting",
-        "hostname": HOSTNAME,
-        "port": PORT,
-        "cert_name": "",
-        "node_name": NODE_NAME,
-        "region_id": REGION_ID,
-        "region_code": REGION_CODE,
-        "region_name": REGION_NAME,
-        "derp_map": None,
-        "acl_sync": {},
-    }
-
-    try:
-        cert_name = ensure_cert()
-    except Exception as e:
-        log(f"certificate setup failed: {e}")
-        return 1
-    shared["cert_name"] = cert_name
-    write_state(shared, lock)
-
-    def on_signal(signum, _frame):
-        log(f"received signal {signum}, shutting down")
-        stop.set()
-        sync_event.set()
-
-    import signal
-    signal.signal(signal.SIGTERM, on_signal)
-    signal.signal(signal.SIGINT, on_signal)
-
-    mapping_thread = threading.Thread(
-        target=mapping_loop, args=(shared, lock, stop, sync_event, cert_name), daemon=True
-    )
-    sync_thread = threading.Thread(
-        target=acl_sync_loop, args=(shared, lock, stop, sync_event), daemon=True
-    )
-    mapping_thread.start()
-    sync_thread.start()
-
-    derper_cmd = [
-        DERPER_BIN,
-        "-a", f":{PORT}",
-        "-c", os.path.join(DATA_DIR, "derper.conf"),
+def derper_command(
+    derper_bin: str,
+    hostname: str,
+    port: int,
+    *,
+    data_dir: str,
+    cert_dir: str,
+) -> list[str]:
+    return [
+        derper_bin,
+        "-a", f":{port}",
+        "-c", f"{data_dir}/derper.conf",
         "-certmode", "manual",
-        "-certdir", CERT_DIR,
+        "-certdir", cert_dir,
         "-http-port", "-1",
-        "-stun-port", str(PORT),
+        "-stun-port", str(port),
         "-verify-clients",
-        "-hostname", HOSTNAME,
+        "-hostname", hostname,
     ]
-    log("starting " + " ".join(derper_cmd))
-    proc = subprocess.Popen(derper_cmd)
-    child_rc = None
-    try:
-        while not stop.is_set():
-            child_rc = proc.poll()
-            if child_rc is not None:
-                log(f"derper exited with status {child_rc}")
-                stop.set()
-                sync_event.set()
-                break
-            stop.wait(1)
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-        stop.set()
-        sync_event.set()
-        mapping_thread.join(timeout=8)
-        sync_thread.join(timeout=3)
+
+
+class DerpAclSynchronizer:
+    """Publish one DERP node into the tailnet ACL derpMap."""
+
+    def __init__(
+        self,
+        client: TailscaleClient,
+        auth: TailscaleAuth,
+        identity: DerpIdentity,
+        patcher: HuJSONPatchTool,
+    ):
+        self.client = client
+        self.auth = auth
+        self.identity = identity
+        self.patcher = patcher
+
+    def sync_once(self, node: dict) -> SyncResult:
         try:
-            os.unlink(STATE_FILE)
-        except OSError:
-            pass
-    return child_rc if child_rc not in (None, 0) else 0
+            token = self.auth.get_access_token()
+        except AuthSkipped as e:
+            return SyncResult("skipped", str(e), False)
+        except Exception as e:
+            return SyncResult("error", f"authentication failed: {e}", False)
+
+        try:
+            raw, etag = self.client.fetch_acl(token)
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                try:
+                    token = self.auth.get_access_token(force=True)
+                    raw, etag = self.client.fetch_acl(token)
+                except Exception as e2:
+                    return SyncResult(
+                        "error",
+                        f"GET ACL failed: HTTP 401 and refresh failed: {e2}",
+                        False,
+                    )
+            else:
+                body = e.read().decode("utf-8", "replace")[:300]
+                return SyncResult("error", f"GET ACL failed: HTTP {e.code}: {body}", False)
+        except Exception as e:
+            return SyncResult("error", f"GET ACL failed: {e}", False)
+
+        try:
+            desired = desired_node(node, self.identity)
+            patched, rid, changed = self.patcher.update_derp_node(raw, desired)
+            node["RegionID"] = rid
+        except Exception as e:
+            return SyncResult("error", f"cannot merge derpMap into ACL policy: {e}", False)
+
+        if not changed:
+            return SyncResult(
+                "ok",
+                f"ACL already up to date ({node['IPv4']}:{node['DERPPort']})",
+                False,
+            )
+
+        try:
+            self.client.upload_acl(token, patched, etag)
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", "replace")[:500]
+            return SyncResult("error", f"POST ACL failed: HTTP {e.code}: {err_body}", False)
+        except Exception as e:
+            return SyncResult("error", f"POST ACL failed: {e}", False)
+
+        return SyncResult(
+            "ok",
+            f"updated ACL derpMap region {node['RegionID']} node {node['Name']} "
+            f"-> {node['IPv4']}:{node['DERPPort']}",
+            True,
+        )
 
 
-def cmd_map() -> int:
+# ============================================================================
+# Service composition
+# ============================================================================
+
+
+class NatDerperService:
+    """Compose certificate, port mapping, ACL sync and the derper subprocess."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.state = AtomicJsonState(settings.state_file)
+        self.certs = SelfSignedCertificate(settings.cert_dir, settings.hostname)
+        self.identity = DerpIdentity(
+            hostname=settings.hostname,
+            node_name=settings.node_name,
+        )
+        self.auth = TailscaleAuth(settings.token_file, settings.api_base)
+        self.client = TailscaleClient(settings.api_base, settings.tailnet)
+        self.patcher = HuJSONPatchTool(settings.hujson_patch_bin)
+        self.acl = DerpAclSynchronizer(self.client, self.auth, self.identity, self.patcher)
+
+        self.stop_event = threading.Event()
+        self.sync_event = threading.Event()
+        self.port = settings.port
+        self.region_id = PROVISIONAL_REGION_ID
+        self.cert_pin = ""
+
+    def run(self) -> int:
+        settings = self.settings
+        os.makedirs(settings.runtime_dir, exist_ok=True)
+        os.makedirs(settings.data_dir, mode=0o750, exist_ok=True)
+
+        if self.port == 0:
+            try:
+                self.port = pick_free_port(settings.port_min, settings.port_max)
+            except Exception as e:
+                logger.error("port selection failed: %s", e)
+                return 1
+            logger.info("selected random high port %s", self.port)
+
+        try:
+            certificate = self.certs.ensure()
+        except Exception as e:
+            logger.error("certificate setup failed: %s", e)
+            return 1
+        self.cert_pin = certificate.pin
+
+        self.state.initialize({
+            "ready": False,
+            "message": "starting",
+            "hostname": settings.hostname,
+            "port": self.port,
+            "cert_name": self.cert_pin,
+            "node_name": self.identity.node_name,
+            "region_id": self.region_id,
+            "region_code": self.identity.node_name,
+            "region_name": self.identity.node_name,
+            "derp_map": None,
+            "acl_sync": {},
+        })
+
+        def on_signal(signum, _frame):
+            logger.info("received signal %s, shutting down", signum)
+            self.stop_event.set()
+            self.sync_event.set()
+
+        signal.signal(signal.SIGTERM, on_signal)
+        signal.signal(signal.SIGINT, on_signal)
+
+        mapper = RouterPortMapper(self.port, lease=settings.lease)
+        monitor = PortMappingMonitor(
+            mapper,
+            renew=settings.renew,
+            retry=settings.retry,
+            stop_event=self.stop_event,
+            on_status=self._on_mapping_status,
+        )
+        mapping_thread = threading.Thread(
+            target=monitor.run,
+            name="nat-derper-mapping",
+            daemon=True,
+        )
+        sync_thread = threading.Thread(
+            target=self._acl_loop,
+            name="nat-derper-acl",
+            daemon=True,
+        )
+        mapping_thread.start()
+        sync_thread.start()
+
+        argv = derper_command(
+            settings.derper_bin,
+            settings.hostname,
+            self.port,
+            data_dir=settings.data_dir,
+            cert_dir=settings.cert_dir,
+        )
+        child = ChildProcess(argv)
+        child_rc = None
+        logger.info("starting %s", " ".join(argv))
+        try:
+            child.start()
+            while not self.stop_event.wait(1.0):
+                child_rc = child.poll()
+                if child_rc is not None:
+                    logger.info("derper exited with status %s", child_rc)
+                    self.stop_event.set()
+                    self.sync_event.set()
+                    break
+        finally:
+            if child_rc is None:
+                child_rc = child.poll()
+            child.stop(timeout=5)
+            self.stop_event.set()
+            self.sync_event.set()
+            mapping_thread.join(timeout=8)
+            sync_thread.join(timeout=3)
+            self.state.unlink()
+        return child_rc if child_rc not in (None, 0) else 0
+
+    def _on_mapping_status(self, status: MappingStatus) -> None:
+        settings = self.settings
+        network = status.network
+        if status.ready and network is not None:
+            node = build_node(
+                self.identity,
+                self.port,
+                status.public_ip,
+                self.cert_pin,
+                self.region_id,
+            )
+            logger.info(
+                "mapped via %s: %s:%s (hostname %s)",
+                status.method,
+                status.public_ip,
+                self.port,
+                settings.hostname,
+            )
+            self.state.update(
+                ready=True,
+                message=status.message,
+                hostname=settings.hostname,
+                port=self.port,
+                interface=network.interface,
+                gateway=network.gateway,
+                local_ip=network.local_ip,
+                public_ip=status.public_ip,
+                strategy=status.method,
+                cert_name=self.cert_pin,
+                derp_map=node,
+            )
+            self.sync_event.set()
+            return
+
+        logger.info("%s; retrying", status.message)
+        # Failure statuses always carry the detected network in practice;
+        # preserve old fields if a provider returned no network info.
+        fields = {
+            "ready": False,
+            "message": status.message,
+            "hostname": settings.hostname,
+            "port": self.port,
+            "public_ip": status.public_ip,
+            "strategy": None,
+            "cert_name": self.cert_pin,
+            "derp_map": None,
+        }
+        if network is not None:
+            fields.update(
+                interface=network.interface,
+                gateway=network.gateway,
+                local_ip=network.local_ip,
+            )
+        self.state.update(**fields)
+
+    def _acl_loop(self) -> None:
+        last_synced = None
+        last_skip_log = 0.0
+        error_backoff = 0.0
+        while not self.stop_event.is_set():
+            self.sync_event.wait(self.settings.sync_timeout)
+            self.sync_event.clear()
+            if self.stop_event.is_set():
+                break
+            node = self.state.get("derp_map") if self.state.get("ready") else None
+            if not node or node == last_synced:
+                continue
+            result: SyncResult = self.acl.sync_once(node)
+            now = time.time()
+            if result.status == "skipped":
+                error_backoff = 0.0
+                if now - last_skip_log > 300:
+                    logger.info(result.message)
+                    last_skip_log = now
+                    self.state.update(
+                        acl_sync={
+                            "status": result.status,
+                            "message": result.message,
+                            "updated": False,
+                            "at": utc_now_iso(),
+                            "node": node,
+                        }
+                    )
+                continue
+            extra = {}
+            if result.status == "ok":
+                error_backoff = 0.0
+                last_synced = node
+                self.region_id = node["RegionID"]
+                extra = {"derp_map": node, "region_id": node["RegionID"]}
+                logger.info(result.message)
+                self.state.update(
+                    acl_sync={
+                        "status": result.status,
+                        "message": result.message,
+                        "updated": result.updated,
+                        "at": utc_now_iso(),
+                        "node": node,
+                    },
+                    **extra,
+                )
+                continue
+            # Transient/permanent API error: exponential backoff (60s..15m)
+            # instead of retrying every 30s.
+            error_backoff = min(max(error_backoff * 2, 60.0), 900.0)
+            logger.info(result.message)
+            self.state.update(
+                acl_sync={
+                    "status": result.status,
+                    "message": result.message,
+                    "updated": result.updated,
+                    "at": utc_now_iso(),
+                    "node": node,
+                }
+            )
+            if self.stop_event.wait(error_backoff):
+                break
+            self.sync_event.set()
+
+
+# ============================================================================
+# CLI
+# ============================================================================
+
+def _configure_logging() -> None:
+    logging.basicConfig(
+        format="nat-derper: %(message)s",
+        level=logging.INFO,
+        stream=sys.stdout,
+    )
+
+
+def _load_state(settings: Settings) -> dict | None:
     try:
-        with open(STATE_FILE, encoding="utf-8") as f:
-            state = json.load(f)
+        with open(settings.state_file, encoding="utf-8") as f:
+            return json.load(f)
     except FileNotFoundError:
-        print(f"nat-derper: {STATE_FILE} not found; is the service running?", file=sys.stderr)
-        return 1
+        print(
+            f"nat-derper: {settings.state_file} not found; is the service running?",
+            file=sys.stderr,
+        )
     except Exception as e:
-        print(f"nat-derper: cannot read {STATE_FILE}: {e}", file=sys.stderr)
-        return 1
-    node = state.get("derp_map")
-    if not state.get("ready") or not isinstance(node, dict) or not node.get("IPv4"):
-        print(f"nat-derper: endpoint not ready: {state.get('message', 'unknown')}", file=sys.stderr)
-        return 1
-    print(json.dumps(node, separators=(",", ":")))
-    return 0
+        print(f"nat-derper: cannot read {settings.state_file}: {e}", file=sys.stderr)
+    return None
 
 
-def cmd_status() -> int:
-    try:
-        with open(STATE_FILE, encoding="utf-8") as f:
-            state = json.load(f)
-    except FileNotFoundError:
-        print(f"nat-derper: {STATE_FILE} not found; is the service running?", file=sys.stderr)
-        return 1
-    except Exception as e:
-        print(f"nat-derper: cannot read {STATE_FILE}: {e}", file=sys.stderr)
-        return 1
-    auth = read_auth()
-    state["auth"] = {
-        "path": TOKEN_FILE,
-        "type": auth.get("type"),
-        "message": auth.get("message", ""),
-    }
-    print(json.dumps(state, indent=2, sort_keys=True))
-    return 0
-
-
-def open_browser(url: str, no_browser: bool) -> None:
+def _open_browser(url: str, no_browser: bool) -> None:
     print(f"Open: {url}")
     if no_browser:
         return
@@ -918,26 +1177,43 @@ def open_browser(url: str, no_browser: bool) -> None:
             pass
 
 
-def validate_token(token: str) -> tuple[bool, str]:
-    try:
-        with api_request("GET", acl_url(), token) as resp:
-            resp.read()
-        return True, ""
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "replace")[:300]
-        return False, f"HTTP {e.code}: {body}"
-    except Exception as e:
-        return False, str(e)
+def cmd_map(settings: Settings) -> int:
+    state = _load_state(settings)
+    if state is None:
+        return 1
+    node = state.get("derp_map")
+    if not state.get("ready") or not isinstance(node, dict) or not node.get("IPv4"):
+        print(
+            f"nat-derper: endpoint not ready: {state.get('message', 'unknown')}",
+            file=sys.stderr,
+        )
+        return 1
+    print(json.dumps(node, separators=(",", ":")))
+    return 0
 
 
-def cmd_login(args: list[str]) -> int:
+def cmd_status(settings: Settings) -> int:
+    state = _load_state(settings)
+    if state is None:
+        return 1
+    auth = TailscaleAuth(settings.token_file, settings.api_base)
+    state["auth"] = auth.describe()
+    print(json.dumps(state, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_login(settings: Settings, args: list[str]) -> int:
     oauth = "--oauth" in args
     no_browser = "--no-browser" in args
-    if not TOKEN_FILE:
-        print(f"Auth file path is empty (set NAT_DERPER_TOKEN_FILE / services.natDerper.tailscaleApiTokenFile).", file=sys.stderr)
+    token_file = settings.token_file
+    if not token_file:
+        print(
+            "Auth file path is empty (set NAT_DERPER_TOKEN_FILE / "
+            "services.natDerper.tailscaleApiTokenFile).",
+            file=sys.stderr,
+        )
         return 1
-    path = TOKEN_FILE
-    parent = os.path.dirname(path) or "/var/lib/nat-derper"
+    parent = os.path.dirname(token_file) or "/var/lib/nat-derper"
     if not os.path.isdir(parent):
         print(
             f"Directory {parent} does not exist yet. Start the service once "
@@ -945,6 +1221,9 @@ def cmd_login(args: list[str]) -> int:
             file=sys.stderr,
         )
         return 1
+
+    auth = TailscaleAuth(token_file, settings.api_base)
+    client = TailscaleClient(settings.api_base, settings.tailnet)
 
     print(
         "Tailscale's management API does not offer a browser/device OAuth login flow.\n"
@@ -959,14 +1238,14 @@ def cmd_login(args: list[str]) -> int:
             "Create an OAuth client with the policy_file scope, then paste its values:\n"
             f"  {url}"
         )
-        open_browser(url, no_browser)
+        _open_browser(url, no_browser)
         client_id = input("OAuth client ID: ").strip()
         client_secret = getpass.getpass("OAuth client secret: ").strip()
         if not client_id or not client_secret:
             print("Aborted: empty client ID or secret.", file=sys.stderr)
             return 1
         try:
-            token, _ = oauth_token_exchange(client_id, client_secret)
+            token = auth.exchange_oauth(client_id, client_secret)
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")[:300]
             print(f"OAuth token exchange failed: HTTP {e.code}: {body}", file=sys.stderr)
@@ -974,7 +1253,7 @@ def cmd_login(args: list[str]) -> int:
         except Exception as e:
             print(f"OAuth token exchange failed: {e}", file=sys.stderr)
             return 1
-        ok, err = validate_token(token)
+        ok, err = client.validate_token(token)
         if not ok:
             print(f"OAuth credentials obtained a token but policy access failed: {err}", file=sys.stderr)
             return 1
@@ -990,88 +1269,79 @@ def cmd_login(args: list[str]) -> int:
             f"  {url}\n"
             "Use --oauth instead if you prefer OAuth client credentials."
         )
-        open_browser(url, no_browser)
+        _open_browser(url, no_browser)
         token = getpass.getpass("API access token: ").strip()
         if not token:
             print("Aborted: empty token.", file=sys.stderr)
             return 1
-        ok, err = validate_token(token)
+        ok, err = client.validate_token(token)
         if not ok:
             print(f"Token validation failed: {err}", file=sys.stderr)
             return 1
         content = token + "\n"
 
-    tmp = None
     try:
-        parent_gid = os.stat(parent).st_gid
-        fd, tmp = tempfile.mkstemp(prefix=".auth.", dir=parent)
-        # Share the file with the service's group (read-only for the service),
-        # while keeping it 0600 if we could not join the directory's group.
-        try:
-            os.fchown(fd, -1, parent_gid)
-        except OSError:
-            pass
-        file_gid = os.fstat(fd).st_gid
-        os.fchmod(fd, 0o640 if file_gid == parent_gid else 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.replace(tmp, path)
-        tmp = None
+        auth.store_credentials(content)
     except PermissionError:
         print(
-            f"Cannot write {path}: permission denied.\n"
+            f"Cannot write {token_file}: permission denied.\n"
             "Make sure your user is listed in services.natDerper.authUsers and\n"
             "that its group membership is active (re-login, or run `newgrp\n"
-            "nat-derper` in this shell after switching).", file=sys.stderr,
+            "nat-derper` in this shell after switching).",
+            file=sys.stderr,
         )
         return 1
     except Exception as e:
-        print(f"Cannot write {path}: {e}", file=sys.stderr)
+        print(f"Cannot write {token_file}: {e}", file=sys.stderr)
         return 1
-    finally:
-        if tmp:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
 
     print(
-        f"Saved {path} (owner+group readable/writable as appropriate). The running "
-        f"nat-derper service will pick it up automatically within {SYNC_TIMEOUT}s."
+        f"Saved {token_file} (owner+group readable/writable as appropriate). The running "
+        f"nat-derper service will pick it up automatically within {settings.sync_timeout}s."
     )
     return 0
 
 
-def main() -> int:
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+def cmd_run(settings: Settings, args: list[str]) -> int:
+    node_name = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--node-name" and i + 1 < len(args):
+            node_name = args[i + 1]
+            i += 2
+        elif arg.startswith("--node-name="):
+            node_name = arg.split("=", 1)[1]
+            i += 1
+        else:
+            print(f"nat-derper: unknown run argument: {arg}", file=sys.stderr)
+            return 2
+    if node_name is not None:
+        if not node_name:
+            print("nat-derper: --node-name must not be empty", file=sys.stderr)
+            return 2
+        settings = settings.with_node_name(node_name)
+
+    return NatDerperService(settings).run()
+
+
+def main(argv: list[str] | None = None) -> int:
+    _configure_logging()
+    args = list(sys.argv[1:] if argv is None else argv)
+    settings = Settings.from_env()
+    cmd = args[0] if args else "run"
     if cmd == "run":
-        rest = sys.argv[2:]
-        node_name = None
-        i = 0
-        while i < len(rest):
-            arg = rest[i]
-            if arg == "--node-name" and i + 1 < len(rest):
-                node_name = rest[i + 1]
-                i += 2
-            elif arg.startswith("--node-name="):
-                node_name = arg.split("=", 1)[1]
-                i += 1
-            else:
-                print(f"nat-derper: unknown run argument: {arg}", file=sys.stderr)
-                return 2
-        if node_name is not None:
-            if not node_name:
-                print("nat-derper: --node-name must not be empty", file=sys.stderr)
-                return 2
-            set_node_name(node_name)
-        return run_supervisor()
+        return cmd_run(settings, args[1:])
     if cmd == "map":
-        return cmd_map()
+        return cmd_map(settings)
     if cmd == "status":
-        return cmd_status()
+        return cmd_status(settings)
     if cmd in ("login", "auth"):
-        return cmd_login(sys.argv[2:])
-    print("usage: nat-derper {run [--node-name NAME]|status|map|login [--oauth] [--no-browser]}", file=sys.stderr)
+        return cmd_login(settings, args[1:])
+    print(
+        "usage: nat-derper {run [--node-name NAME]|status|map|login [--oauth] [--no-browser]}",
+        file=sys.stderr,
+    )
     return 2
 
 
