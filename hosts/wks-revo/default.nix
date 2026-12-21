@@ -6,7 +6,7 @@
   # The host imports it below, i.e. it enables itself.
   flake.modules.nixos."host.wks-revo" = { ... }: {
     imports = [
-      config.flake.modules.nixos.tailscale-force-derp
+      config.flake.modules.nixos.tailscale-lan-subnet
       config.flake.modules.nixos.kernel
       config.flake.modules.nixos.panelctl
       config.flake.modules.nixos.ha-bridge
@@ -36,9 +36,9 @@
       }
     ];
 
-    # Force Tailscale over DERP + FakeHTTP + BBR (see the tailscale-force-derp
-    # aspect).
-    services.tailscaleForceDerp = {
+    # Tailscale LAN subnet router + FakeHTTP + BBR (see the
+    # tailscale-lan-subnet aspect).
+    services.tailscaleLanSubnet = {
       enable = true;
       interface = "enp3s0";
     };

@@ -1,21 +1,21 @@
-# Force Tailscale over DERP, plus the two things that make that usable in a
-# throttled network:
+# Tailscale LAN subnet router, with FakeHTTP + BBR tuning for throttled
+# networks:
 #   1. FakeHTTP  - obfuscates TCP as HTTP so the ISP's whitelist upload throttle
 #                  stops dropping the DERP connection (TCP).
 #   2. BBR + fq + larger buffers - mitigates DERP's TCP-over-TCP cwnd collapse.
 #
 # Enable per host, e.g. in a host aspect or configuration.nix:
-#   services.tailscaleForceDerp = { enable = true; interface = "enp3s0"; };
+#   services.tailscaleLanSubnet = { enable = true; interface = "enp3s0"; };
 { ... }:
 {
-  flake.aspects.tailscale-force-derp.nixos =
+  flake.aspects.tailscale-lan-subnet.nixos =
     { config, lib, pkgs, ... }:
     let
-      cfg = config.services.tailscaleForceDerp;
+      cfg = config.services.tailscaleLanSubnet;
     in
     {
-      options.services.tailscaleForceDerp = {
-        enable = lib.mkEnableOption "Force Tailscale over DERP + FakeHTTP + BBR";
+      options.services.tailscaleLanSubnet = {
+        enable = lib.mkEnableOption "Tailscale LAN subnet router + FakeHTTP + BBR";
 
         interface = lib.mkOption {
           type = lib.types.str;
@@ -47,12 +47,10 @@
           "net.ipv4.tcp_slow_start_after_idle" = 0;
         };
 
-        # Disable UDP/direct; send all peer traffic over DERP. Start after FakeHTTP
-        # so the DERP TCP handshake already gets the HTTP disguise.
+        # Start after FakeHTTP so TCP handshakes already get the HTTP disguise.
         systemd.services.tailscaled = {
           after = [ "fakehttp.service" ];
           wants = [ "fakehttp.service" ];
-          environment.TS_DEBUG_ALWAYS_USE_DERP = "1";
         };
 
         # Subnet router (forward LAN <-> tailnet). Manual, once, then approve the
