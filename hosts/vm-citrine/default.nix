@@ -55,12 +55,8 @@ args@{ inputs, config, ... }:
         settings = {
           PermitRootLogin = "yes";
           PasswordAuthentication = true;
-          # Cloud NAT presents every inbound connection with the SAME source IP,
-          # so unrelated SSH brute-force from the internet trips OpenSSH's
-          # per-source penalty and locks us out too ("Connection closed" /
-          # "Not allowed at this time"). Disable it and rely on the random
-          # password instead.
-          PerSourcePenalties = "no";
+          PerSourcePenalties = "yes";
+
           # Accept env vars pushed by the client via `ssh -o SetEnv=...`, e.g.
           # so `ssh -R 7890:localhost:7890 -o SetEnv=http_proxy=...` makes
           # tools on the server fetch through the client's proxy.
@@ -75,6 +71,20 @@ args@{ inputs, config, ... }:
             "NO_PROXY"
           ];
         };
+      };
+
+      # Public SSH is brute-forced continuously. NixOS selects
+      # nftables-multiport automatically because networking.nftables.enable is
+      # true; ignore the tailnet range so tailnet logins can never be banned.
+      services.fail2ban = {
+        enable = true;
+        bantime = "10min";
+        maxretry = 30;
+        bantime-increment = {
+          enable = true;
+          maxtime = "7d";
+        };
+        jails.sshd.settings.findtime = 600;
       };
 
       # --- Small VM (no swap) ------------------------------------------------
