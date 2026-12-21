@@ -1,8 +1,16 @@
 { ... }:
 {
-  flake.modules.nixos.wsl-resolvd = { config, pkgs, ... }: {
+  flake.modules.nixos.wsl-resolvd = { config, lib, pkgs, ... }: {
     wsl.wslConf.network.generateResolvConf = false;
     services.resolved.enable = true;
+
+    # resolvconf's default attempts `systemctl try-restart --no-block
+    # nscd.service` on every resolv.conf update; with nsncd (which does
+    # not cache) this is unnecessary and rapid NetworkManager IPv6 updates
+    # can trip nscd's start limit (systemd 262). Neutralize it.
+    networking.resolvconf.extraConfig = lib.optionalString config.services.nscd.enableNsncd ''
+      libc_restart='true'
+    '';
 
     systemd.services.wsl-resolv-conf = {
       description = "Import WSL /mnt/wsl/resolv.conf into systemd-resolved";
