@@ -61,7 +61,11 @@
   flake.modules.nixos."host.wsl-beryl" = { lib, ... }@nixos: {
     networking.hostName = "wsl-beryl";
     system.stateVersion = lib.mkForce "26.05";
+
     home-manager.sharedModules = [ config.flake.modules.homeManager."host.wsl-beryl" ];
+    systemd.services.tailscaled = {
+      environment.TS_DEBUG_ALWAYS_USE_DERP = "1";
+    };
 
     # Docker GPU access on WSL: the driver comes from the Windows host, so use
     # CDI's WSL discovery (driver store + /dev/dxg) and a stub "driver" package

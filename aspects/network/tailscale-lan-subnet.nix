@@ -49,6 +49,7 @@
 
         # Start after FakeHTTP so TCP handshakes already get the HTTP disguise.
         systemd.services.tailscaled = {
+          environment.TS_DEBUG_ALWAYS_USE_DERP = "1";
           after = [ "fakehttp.service" ];
           wants = [ "fakehttp.service" ];
         };
