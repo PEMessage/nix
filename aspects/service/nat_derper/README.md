@@ -1,0 +1,112 @@
+# nat_derper
+
+Minimal NAT-traversing Tailscale DERP relay. Independent of
+`aspects/service/derper`, which targets a host with its own fixed public IP.
+
+## Design (one process, one service, one state file)
+
+`nat-derper.service` runs one Python supervisor (`nat-derper run`) which:
+
+1. Creates/reuses a self-signed **DNS-name** certificate in
+   `/var/lib/nat-derper/certs/`. Clients verify it by pinning
+   `CertName: "sha256-raw:<cert DER SHA256>"`; it is **not** tied to the WAN IP.
+2. Maintains a TCP+UDP router mapping for `port` using **NAT-PMP**
+   (`natpmpc`), falling back to **UPnP** (`upnpc`), renewing every 120s and
+   re-reading the router's public IPv4.
+3. Starts `derper` as a child process listening on the same TCP+UDP port with
+   `-verify-clients`.
+4. When an auth file exists at `/var/lib/nat-derper/tailscale-api-token`,
+   automatically syncs the current node into the tailnet ACL `derpMap` (region
+   901, node `nat-derper`) whenever IPv4, ports, or certificate hash change.
+   Uses ETag `If-Match` and skips the POST when the node is already up to date.
+5. Writes `/run/nat-derper/state.json`; `nat-derper map` prints the derpMap
+   node and `nat-derper status` prints the full state (including auth and ACL
+   sync status).
+
+Why no NAT1 proxy: the TCP/UDP STUN-port-reuse proxy is a lot of moving parts
+(extra internal port, HTTP keepalive, TCP/UDP forwarding) and only works on
+true full-cone NAT1. Router mapping (NAT-PMP/UPnP) is simpler and already works
+on this network. If a future network is NAT1-only, add a separate helper, not
+more branches here.
+
+## Setup
+
+Host config:
+
+```nix
+services.natDerper = {
+  enable = true;
+  authUsers = [ "pem" ]; # users allowed to run `nat-derper login` without sudo
+};
+```
+
+The service itself always runs as the dedicated unprivileged `nat-derper`
+system user (and group). `authUsers` are only added to the `nat-derper` group:
+the state directory is group-writable (`0770`), and `nat-derper login` writes
+the auth file as `0640 <your-user>:nat-derper`, so the service can read it but
+your login user (not the service) owns the credential. The service remains
+sandboxed with `ProtectHome=true`, `ProtectSystem=full`, no capabilities, and
+cannot modify files in your home.
+
+Options: `hostname` (default `derp.<hostname>.internal`), `port` (default
+`null` = random free high port in 30000-32767 per service start, published via
+the ACL sync; set a number to pin it), `authUsers` (default `[]`),
+`tailscaleApiTokenFile` (default
+`/var/lib/nat-derper/tailscale-api-token`, set `null` to disable ACL sync).
+
+Ingress is allowed per service via
+`networking.firewall.allowedSystemdServices = [ "nat-derper" ]`: the
+`nat-derper.service` socket cgroup is matched in nftables (systemd maintains
+the cgroup set via `NFTSet`). No port or port range is opened, so both the
+random port and a pinned `port` work the same way.
+
+After the first switch, a shell that was already logged in needs its new
+`nat-derper` group membership refreshed once: log out/in, or run `newgrp
+nat-derper`. Without `authUsers`, run `nat-derper login` with sudo once.
+
+```sh
+sudo nixos-rebuild switch --flake .#wks-revo
+nat-derper login
+```
+
+`nat-derper login` opens the relevant Tailscale admin page (if a desktop
+session is available; `--no-browser` to skip), prompts for the credential with
+hidden input, validates it against the policy API, and writes the file with
+mode 600. The running service picks it up automatically within 30 seconds.
+
+Tailscale's management API does **not** have a browser/device OAuth login flow
+like `gh auth login`; automation credentials are created once in the admin
+console. The helper supports both:
+
+- default: API access token (`tskey-api-...`) from
+  `https://login.tailscale.com/admin/settings/keys`
+- `nat-derper login --oauth`: OAuth client ID + secret from
+  `https://login.tailscale.com/admin/settings/oauth` (create the client with
+  `policy_file` scope). The supervisor exchanges client credentials for an
+  access token and refreshes it automatically before expiry / on HTTP 401.
+
+The auth file can contain either a plain API token or OAuth client credentials
+as JSON; `nat-derper status` reports which type is configured.
+
+## Commands
+
+```sh
+nat-derper status   # full state JSON: readiness, public IP, mapping, auth, ACL sync
+nat-derper map      # compact DERP node JSON for the ACL derpMap
+nat-derper login    # guided API-token setup
+nat-derper login --oauth
+systemctl status nat-derper
+journalctl -u nat-derper
+```
+
+Notes:
+
+- The service runs unprivileged (no root, no capabilities); ingress is opened
+  declaratively via the firewall's service-cgroup rule, not by the service
+  itself. Root is only needed for the normal `nixos-rebuild switch`.
+- Clients dial `IPv4` from the derpMap; `HostName` is only TLS SNI/cert name,
+  so no public DNS/DDNS record is needed.
+- Tailscale ACL update replaces the whole policy file; the sync parses HuJSON
+  (comments accepted) but writes normalized JSON when an update is posted.
+- If the certificate is regenerated (expired / hostname changed), `nat-derper`
+  restarts and the new `CertName` is synced automatically.

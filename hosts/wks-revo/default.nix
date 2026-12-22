@@ -7,6 +7,7 @@
   flake.modules.nixos."host.wks-revo" = { ... }: {
     imports = [
       config.flake.modules.nixos.tailscale-lan-subnet
+      config.flake.modules.nixos.nat_derper
       config.flake.modules.nixos.kernel
       config.flake.modules.nixos.panelctl
       config.flake.modules.nixos.ha-bridge
@@ -41,6 +42,12 @@
     services.tailscaleLanSubnet = {
       enable = true;
       interface = "enp3s0";
+    };
+
+    # NAT-traversing DERP relay (this LAN has no public IP on the host).
+    services.natDerper = {
+      enable = true;
+      authUsers = [ "pem" ];
     };
 
     services.openssh.enable = true;
