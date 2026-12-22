@@ -6,3 +6,4 @@ REFACTOR.md
 /secrets/
 /secrets.bak/
 /result
+__pycache__/

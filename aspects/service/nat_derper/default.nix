@@ -50,6 +50,16 @@
           '';
         };
 
+        nodeName = lib.mkOption {
+          type = lib.types.str;
+          default = config.networking.hostName;
+          description = ''
+            ACL derpMap node `Name` (also used for `RegionCode`/`RegionName`).
+            Defaults to the hostname so several hosts can share one tailnet
+            without colliding; passed to `nat-derper run --node-name`.
+          '';
+        };
+
         authUsers = lib.mkOption {
           type = lib.types.listOf lib.types.str;
           default = [ ];
@@ -144,7 +154,7 @@
           };
           serviceConfig = {
             Type = "simple";
-            ExecStart = "${tool}/bin/nat-derper run";
+            ExecStart = "${tool}/bin/nat-derper run --node-name ${lib.escapeShellArg cfg.nodeName}";
             User = "nat-derper";
             Group = "nat-derper";
             StateDirectory = "nat-derper";

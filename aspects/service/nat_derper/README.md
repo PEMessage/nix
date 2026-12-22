@@ -7,8 +7,9 @@ Minimal NAT-traversing Tailscale DERP relay. Independent of
 
 `nat-derper.service` runs one Python supervisor (`nat-derper run`) which:
 
-1. Creates/reuses a self-signed **DNS-name** certificate in
-   `/var/lib/nat-derper/certs/`. Clients verify it by pinning
+1. Creates/reuses a self-signed ECDSA P-521 **DNS-name** certificate in
+   `/var/lib/nat-derper/certs/` (an existing cert with another curve is
+   regenerated). Clients verify it by pinning
    `CertName: "sha256-raw:<cert DER SHA256>"`; it is **not** tied to the WAN IP.
 2. Maintains a TCP+UDP router mapping for `port` using **NAT-PMP**
    (`natpmpc`), falling back to **UPnP** (`upnpc`), renewing every 120s and
@@ -16,9 +17,13 @@ Minimal NAT-traversing Tailscale DERP relay. Independent of
 3. Starts `derper` as a child process listening on the same TCP+UDP port with
    `-verify-clients`.
 4. When an auth file exists at `/var/lib/nat-derper/tailscale-api-token`,
-   automatically syncs the current node into the tailnet ACL `derpMap` (region
-   901, node `nat-derper`) whenever IPv4, ports, or certificate hash change.
-   Uses ETag `If-Match` and skips the POST when the node is already up to date.
+   automatically syncs the current node into the tailnet ACL `derpMap`
+   whenever IPv4, ports, or certificate hash change. The node name, region
+   code, and region name all use the hostname. Existing ACL entries are
+   identified by `HostName` (stable across certificate renewals); if absent,
+   the custom region ID picks the smallest unused value in 900-999. Thus
+   multiple hosts can coexist in one tailnet. Uses ETag `If-Match` and skips
+   the POST when the node is already up to date.
 5. Writes `/run/nat-derper/state.json`; `nat-derper map` prints the derpMap
    node and `nat-derper status` prints the full state (including auth and ACL
    sync status).
@@ -48,11 +53,14 @@ your login user (not the service) owns the credential. The service remains
 sandboxed with `ProtectHome=true`, `ProtectSystem=full`, no capabilities, and
 cannot modify files in your home.
 
-Options: `hostname` (default `derp.<hostname>.internal`), `port` (default
-`null` = random free high port in 30000-32767 per service start, published via
-the ACL sync; set a number to pin it), `authUsers` (default `[]`),
-`tailscaleApiTokenFile` (default
-`/var/lib/nat-derper/tailscale-api-token`, set `null` to disable ACL sync).
+Options: `hostname` (certificate SNI, default `derp.<hostname>.internal`),
+`nodeName` (ACL node/RegionCode/RegionName, default `networking.hostName`;
+passed to the service as `--node-name`), `port` (default `null` = random free
+high port in 30000-32767 per service start, published via the ACL sync; set a
+number to pin it), `authUsers` (default `[]`), `tailscaleApiTokenFile`
+(default `/var/lib/nat-derper/tailscale-api-token`, set `null` to disable ACL
+sync). Region ID is allocated automatically (smallest unused 900-999, or the
+existing region if an ACL node with the same `HostName` exists).
 
 Ingress is allowed per service via
 `networking.firewall.allowedSystemdServices = [ "nat-derper" ]`: the
@@ -107,6 +115,7 @@ Notes:
 - Clients dial `IPv4` from the derpMap; `HostName` is only TLS SNI/cert name,
   so no public DNS/DDNS record is needed.
 - Tailscale ACL update replaces the whole policy file; the sync parses HuJSON
-  (comments accepted) but writes normalized JSON when an update is posted.
+  (comments accepted) but writes pretty-printed JSON when an update is posted,
+  so comments in the policy are not preserved after a sync.
 - If the certificate is regenerated (expired / hostname changed), `nat-derper`
   restarts and the new `CertName` is synced automatically.
