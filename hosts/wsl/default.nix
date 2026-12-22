@@ -7,6 +7,22 @@
       args.config.flake.modules.nixos.docker-loopback0-fix
     ];
 
+    # WSL mirrored networking policy-routes 127.0.0.1 through loopback0 and
+    # back into the distro (microsoft/WSL#14063, still open). NixOS's firewall
+    # only trusts `lo` by default, so localhost connections arrive as new
+    # inbound traffic on an untrusted interface and get dropped (breaks
+    # opencode's client->service link, local DNS resolvers, etc.).
+    #
+    # Upstream NixOS-WSL never handled this: modules/systemd/default.nix masks
+    # systemd.services.firewall.enable (inherited from the 2019 initial commit,
+    # when WSL was NAT-only and firewall.service was the iptables backend) and
+    # it has no loopback0 trust. That mask hid the problem only while the
+    # iptables backend was in use; enabling networking.nftables moves the rules
+    # to nftables.service, which is not masked, so the default
+    # networking.firewall.enable = true actually takes effect. Trust loopback0
+    # explicitly until WSL/NixOS-WSL handles it upstream.
+    networking.firewall.trustedInterfaces = [ "loopback0" ];
+
     time.timeZone = "Asia/Shanghai";
 
     # Out-of-tree binder for Microsoft's kernel; loads via modprobe's `install`
