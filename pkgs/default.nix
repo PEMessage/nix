@@ -19,6 +19,12 @@
         inherit system;
         config.allowUnfree = true;
       };
+
+      # aagl's launcher links GStreamer 1.26 from its pinned (older) nixpkgs.
+      # Keep its plugin set around so the launcher's GTK media backend and
+      # Wine's winegstreamer don't get fed the incompatible 1.28 plugins from
+      # our FHS. See ./_package/hsr.
+      aaglGst = inputs.aagl.inputs.nixpkgs.legacyPackages.${system}.gst_all_1;
     in
     {
       packages = {
@@ -31,9 +37,11 @@
           proxmark3 = inputs.nixpkgs-multiverse.multiverse.${system}.version "proxmark3" "4.23346";
         };
         # The launcher stays the cached aagl build; ./_package/hsr only adds
-        # our font fix next to it (see that file for the cache constraint).
+# our font fix and a current-nixpkgs FHS wrapper (see that file for the
+# cache and glibc constraints).
         honkai-star-rail = pkgs.callPackage ./_package/hsr {
           launcher = inputs'.aagl.packages.honkers-railway-launcher;
+          inherit pkgs aaglGst;
         };
 
         # Arm Compiler 5 (armcc) and Arm Compiler for Embedded 6 (armclang).
