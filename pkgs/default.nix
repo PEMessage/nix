@@ -29,6 +29,9 @@
     {
       packages = {
         qemu-system-mps2 = pkgs.callPackage ./_package/qemu-system-mps2.nix { };
+
+        # Per-process eBPF traffic monitor; backs the pktz monitoring aspect.
+        pktz = pkgs.callPackage ./_package/pktz { };
         # Pinned with nixpkgs-multiverse so the client matches the flashed
         # firmware (4.23346). The source is PEMessage's list-emv fork, which
         # carries the issue #1582 duration-scaling workaround (see
