@@ -21,6 +21,10 @@ buildGoModule rec {
   # go.mod is at the repository root; the module lives in main.go.
   vendorHash = "sha256-2Z5iTX87sCwa28FKshy8fCi1NSBQ0XodP4Qrus4Nj3A=";
 
+  # Expose the rest of what the TUI sees on /metrics: process PPS / retransmit
+  # counters and per-connection traffic (local/remote/proto/state + rates).
+  patches = [ ./metrics-extended.patch ];
+
   ldflags = [ "-s" "-w" ];
 
   meta = {

@@ -1,0 +1,138 @@
+diff --git a/metrics.go b/metrics.go
+index c026502..e664a2d 100644
+--- a/metrics.go
++++ b/metrics.go
+@@ -3,6 +3,7 @@ package main
+ import (
+ 	"fmt"
+ 	"io"
++	"net"
+ 	"net/http"
+ 	"os"
+ 	"strings"
+@@ -26,8 +27,18 @@ func serveMetrics(addr string, c *collector.Collector, anon *demo.Anonymizer, pi
+ 		if appFilter != "" {
+ 			procs = filterByApp(procs, appFilter)
+ 		}
++		var conns []connMetric
++		for _, p := range procs {
++			pcs := c.Connections(p.PID)
++			if anon != nil {
++				pcs = anon.Conns(pcs)
++			}
++			for _, ci := range pcs {
++				conns = append(conns, connMetric{pid: p.PID, comm: p.Comm, conn: ci})
++			}
++		}
+ 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+-		writePrometheusMetrics(w, procs)
++		writePrometheusMetrics(w, procs, conns)
+ 	})
+ 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+ 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+@@ -83,9 +94,85 @@ var procMetricDefs = []procMetricDef{
+ 		"gauge",
+ 		func(p collector.ProcessInfo) float64 { return float64(p.ConnCount) },
+ 	},
++	{
++		"pktz_process_rx_packets_per_second",
++		"Current receive packet rate for the process in packets per second.",
++		"gauge",
++		func(p collector.ProcessInfo) float64 { return p.RxPPS },
++	},
++	{
++		"pktz_process_tx_packets_per_second",
++		"Current transmit packet rate for the process in packets per second.",
++		"gauge",
++		func(p collector.ProcessInfo) float64 { return p.TxPPS },
++	},
++	{
++		"pktz_process_tx_packets_total",
++		"Total packets transmitted by the process since tracking began.",
++		"counter",
++		func(p collector.ProcessInfo) float64 { return float64(p.TxPktsTotal) },
++	},
++	{
++		"pktz_process_retransmits_total",
++		"Total TCP segments retransmitted by the process since tracking began.",
++		"counter",
++		func(p collector.ProcessInfo) float64 { return float64(p.RetransPkts) },
++	},
++}
++
++type connMetric struct {
++	pid  uint32
++	comm string
++	conn collector.ConnInfo
+ }
+ 
+-func writePrometheusMetrics(w io.Writer, procs []collector.ProcessInfo) {
++type connMetricDef struct {
++	name string
++	help string
++	typ  string
++	val  func(collector.ConnInfo) float64
++}
++
++var connMetricDefs = []connMetricDef{
++	{
++		"pktz_connection_rx_bytes_per_second",
++		"Current receive rate for the connection in bytes per second.",
++		"gauge",
++		func(c collector.ConnInfo) float64 { return c.RxRate },
++	},
++	{
++		"pktz_connection_tx_bytes_per_second",
++		"Current transmit rate for the connection in bytes per second.",
++		"gauge",
++		func(c collector.ConnInfo) float64 { return c.TxRate },
++	},
++	{
++		"pktz_connection_rx_bytes_total",
++		"Total bytes received by the connection since tracking began.",
++		"counter",
++		func(c collector.ConnInfo) float64 { return float64(c.RxTotal) },
++	},
++	{
++		"pktz_connection_tx_bytes_total",
++		"Total bytes transmitted by the connection since tracking began.",
++		"counter",
++		func(c collector.ConnInfo) float64 { return float64(c.TxTotal) },
++	},
++	{
++		"pktz_connection_rx_packets_per_second",
++		"Current receive packet rate for the connection in packets per second.",
++		"gauge",
++		func(c collector.ConnInfo) float64 { return c.RxPPS },
++	},
++	{
++		"pktz_connection_tx_packets_per_second",
++		"Current transmit packet rate for the connection in packets per second.",
++		"gauge",
++		func(c collector.ConnInfo) float64 { return c.TxPPS },
++	},
++}
++
++func writePrometheusMetrics(w io.Writer, procs []collector.ProcessInfo, conns []connMetric) {
+ 	for _, def := range procMetricDefs {
+ 		fmt.Fprintf(w, "# HELP %s %s\n", def.name, def.help)
+ 		fmt.Fprintf(w, "# TYPE %s %s\n", def.name, def.typ)
+@@ -94,6 +181,18 @@ func writePrometheusMetrics(w io.Writer, procs []collector.ProcessInfo) {
+ 				def.name, p.PID, promEscape(p.Comm), def.val(p))
+ 		}
+ 	}
++	for _, def := range connMetricDefs {
++		fmt.Fprintf(w, "# HELP %s %s\n", def.name, def.help)
++		fmt.Fprintf(w, "# TYPE %s %s\n", def.name, def.typ)
++		for _, cm := range conns {
++			c := cm.conn
++			local := net.JoinHostPort(c.SrcAddr.String(), fmt.Sprintf("%d", c.SrcPort))
++			remote := net.JoinHostPort(c.DstAddr.String(), fmt.Sprintf("%d", c.DstPort))
++			fmt.Fprintf(w, "%s{pid=\"%d\",comm=\"%s\",proto=\"%s\",state=\"%s\",local=\"%s\",remote=\"%s\"} %g\n",
++				def.name, cm.pid, promEscape(cm.comm), promEscape(c.Proto), promEscape(c.State),
++				promEscape(local), promEscape(remote), def.val(c))
++		}
++	}
+ }
+ 
+ // promEscape sanitizes a string for use as a Prometheus label value.
