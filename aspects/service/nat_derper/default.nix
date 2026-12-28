@@ -2,9 +2,9 @@
 #
 # Design:
 #   - The host has no public IP; the LAN router owns the public IPv4.
-#   - One supervisor process (`nat-derper run`) owns everything:
+#   - One Go supervisor process (`nat-derper run`) owns everything:
 #       * self-signed DNS-name certificate, pinned via CertName = sha256-raw:...
-#       * router mapping: NAT-PMP (natpmpc)
+#       * router mapping: NAT-PMP (built-in client)
 #       * derper child process on the same TCP+UDP port
 #       * ACL derpMap sync via the Tailscale API when IPv4/ports/cert change
 #   - Clients dial the derpMap IPv4 field; HostName is only the TLS SNI/cert
@@ -19,20 +19,15 @@
       cfg = config.services.natDerper;
       portMin = 30000;
       portMax = 32767;
+      derperExe = lib.getExe' config.services.tailscale.package.derper "derper";
 
-      hujsonPatch = pkgs.buildGoModule {
-        pname = "nat-derper-hujson-patch";
-        version = "0.1.0";
-        src = ./_script/hujson-patch;
+      tool = pkgs.buildGoModule {
+        pname = "nat-derper";
+        version = "0.2.0";
+        src = ./_project/nat-derper;
         proxyVendor = true;
-        vendorHash = "sha256-UewGxn1P05Eup6yE3Dwm3s0ujKL3NUDA4Fhz3+9NNVI=";
+        vendorHash = "sha256-8H2g4J8BR+8Cq7ZjSXYWJ1EmtV+9TFF66gel6XegEM4=";
       };
-
-      tool = pkgs.writeShellScriptBin "nat-derper" ''
-        export PYTHONDONTWRITEBYTECODE=1
-        export NAT_DERPER_HUJSON_PATCH_BIN="${hujsonPatch}/bin/hujson-patch"
-        exec ${pkgs.python3}/bin/python3 ${./_script/nat-derper} "$@"
-      '';
     in
     {
       options.services.natDerper = {
@@ -59,16 +54,6 @@
           '';
         };
 
-        nodeName = lib.mkOption {
-          type = lib.types.str;
-          default = config.networking.hostName;
-          description = ''
-            ACL derpMap node `Name` (also used for `RegionCode`/`RegionName`).
-            Defaults to the hostname so several hosts can share one tailnet
-            without colliding; passed to `nat-derper run --node-name`.
-          '';
-        };
-
         authUsers = lib.mkOption {
           type = lib.types.listOf lib.types.str;
           default = [ ];
@@ -78,18 +63,6 @@
             `nat-derper login`. They are added to the `nat-derper` group and
             can write the state directory; the service itself still runs as
             the isolated `nat-derper` system user.
-          '';
-        };
-
-        tailscaleApiTokenFile = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = "/var/lib/nat-derper/tailscale-api-token";
-          example = "/run/secrets/tailscale-api-token";
-          description = ''
-            Root/service-readable file containing a Tailscale API access token
-            (tskey-api-...). When present, the supervisor automatically syncs
-            this node into the tailnet ACL derpMap whenever IPv4/ports/cert
-            change. Set to null to disable ACL sync (use `nat-derper map`).
           '';
         };
       };
@@ -141,28 +114,22 @@
           wantedBy = [ "multi-user.target" ];
           after = [ "network-online.target" "tailscaled.service" ];
           wants = [ "network-online.target" "tailscaled.service" ];
-          path = [
-            pkgs.python3
-            pkgs.libnatpmp
-            pkgs.iproute2
-            pkgs.openssl
-            pkgs.coreutils
-          ];
           environment = {
-            NAT_DERPER_HOSTNAME = cfg.hostname;
-            NAT_DERPER_PORT = if cfg.port == null then "0" else toString cfg.port;
-            NAT_DERPER_PORT_MIN = toString portMin;
-            NAT_DERPER_PORT_MAX = toString portMax;
-            NAT_DERPER_RUNTIME_DIR = "/run/nat-derper";
-            NAT_DERPER_DATA_DIR = "/var/lib/nat-derper";
-            NAT_DERPER_STATE_FILE = "/run/nat-derper/state.json";
-            NAT_DERPER_TOKEN_FILE = if cfg.tailscaleApiTokenFile == null then "" else cfg.tailscaleApiTokenFile;
-            NAT_DERPER_BIN = lib.getExe' config.services.tailscale.package.derper "derper";
             SSL_CERT_FILE = "/etc/ssl/certs/ca-bundle.crt";
           };
           serviceConfig = {
             Type = "simple";
-            ExecStart = "${tool}/bin/nat-derper run --node-name ${lib.escapeShellArg cfg.nodeName}";
+            ExecStart = lib.concatStringsSep " " [
+              "${tool}/bin/nat-derper"
+              "run"
+              "--hostname ${lib.escapeShellArg cfg.hostname}"
+              "--port ${if cfg.port == null then "0" else toString cfg.port}"
+              "--port-min ${toString portMin}"
+              "--port-max ${toString portMax}"
+              "--derper-bin ${lib.escapeShellArg derperExe}"
+              "--runtime-dir /run/nat-derper"
+              "--data-dir /var/lib/nat-derper"
+            ];
             User = "nat-derper";
             Group = "nat-derper";
             StateDirectory = "nat-derper";
