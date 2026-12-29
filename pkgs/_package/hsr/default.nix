@@ -160,6 +160,21 @@ let
       exec ${gameEnv}/bin/honkai-star-rail-env "$@"
     '';
   };
+
+  # aagl's cached desktop entry hardcodes the path of its own `steam-run`
+  # wrapper (the glibc 2.42 one we deliberately bypass above). Launching from
+  # the app menu would still start that wrapper and hit the same DXVK/Vulkan
+  # failure, so ship our own entry that points at `wrapper`.
+  desktopItem = pkgs.makeDesktopItem {
+    name = "honkers-railway-launcher";
+    desktopName = "The Honkers Railway Launcher";
+    genericName = "The Honkers Railway Launcher";
+    categories = [ "Game" ];
+    exec = "${wrapper}/bin/honkers-railway-launcher";
+    icon = "moe.launcher.the-honkers-railway-launcher";
+    startupNotify = true;
+    startupWMClass = "moe.launcher.the-honkers-railway-launcher";
+  };
 in
 symlinkJoin {
   name = "honkai-star-rail";
@@ -167,10 +182,10 @@ symlinkJoin {
   paths = [
     wrapper
     fontFix
+    desktopItem
   ]
   ++ pkgs.lib.optionals (launcher ? passthru) (
     pkgs.lib.optional (launcher.passthru ? icon) launcher.passthru.icon
-    ++ pkgs.lib.optional (launcher.passthru ? desktopEntry) launcher.passthru.desktopEntry
   );
 
   meta = launcher.meta // {
