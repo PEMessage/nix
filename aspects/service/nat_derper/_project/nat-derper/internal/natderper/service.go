@@ -365,6 +365,7 @@ func derperCommand(derperBin, hostname string, port int, dataDir, certDir string
 		"-certmode", "manual",
 		"-certdir", certDir,
 		"-http-port", "-1",
+		"-home", "blank",
 		"-stun-port", strconv.Itoa(port),
 		"-verify-clients",
 		"-hostname", hostname,

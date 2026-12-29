@@ -24,6 +24,7 @@
           -certmode manual \
           -certdir /var/lib/derper/certs \
           -http-port -1 \
+          -home blank \
           -stun-port "$port" \
           -verify-clients \
           -hostname "$host"
