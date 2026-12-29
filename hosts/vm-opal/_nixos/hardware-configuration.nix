@@ -22,5 +22,17 @@
   boot.kernelModules = [ ];
   boot.extraModulePackages = [ ];
 
+  # Defaults so the base configuration is also valid; the image module
+  # overrides these with its own labels/partitions at normal priority.
+  fileSystems."/" = {
+    device = lib.mkDefault "/dev/disk/by-label/nixos";
+    fsType = "ext4";
+  };
+  fileSystems."/boot" = {
+    device = lib.mkDefault "/dev/disk/by-label/ESP";
+    fsType = "vfat";
+    options = [ "fmask=0077" "dmask=0077" ];
+  };
+
   nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
 }

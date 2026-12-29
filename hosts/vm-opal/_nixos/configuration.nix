@@ -5,14 +5,10 @@
 {
   imports = [ ./hardware-configuration.nix ];
 
-  # UEFI + hybrid GPT (see ./disk-config.nix): EF02 for a legacy GRUB fallback
-  # and EF00 (the ESP) mounted at /boot for UEFI boot. Installing as removable
-  # avoids depending on writable EFI variables, which are often unavailable
-  # under VM firmware / remote installers.
-  boot.loader.grub.enable = true;
-  boot.loader.grub.efiSupport = true;
-  boot.loader.grub.efiInstallAsRemovable = true;
-  boot.loader.efi.canTouchEfiVariables = false;
+  # Standard UEFI boot for images built by the NixOS image module
+  # (`--image-variant raw-efi` / `qemu-efi`).
+  boot.loader.systemd-boot.enable = true;
+  boot.loader.efi.canTouchEfiVariables = true;
 
   networking.hostName = "vm-opal";
 

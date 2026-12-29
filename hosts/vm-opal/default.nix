@@ -1,15 +1,10 @@
 # Minimal, self-contained VM host. Deliberately imports no profiles/aspects:
 # everything needed to boot and be reachable lives here and in _nixos/.
-# Works on a generic QEMU/KVM VM (including fnOS); override the disk device
-# with `disko.devices.disk.main.device` if it is not /dev/vda.
+# No disko here: `nixos-rebuild build-image` / the image module owns the
+# partition layout. Works on a generic UEFI QEMU/KVM VM (including fnOS).
 { inputs, config, ... }:
 {
   flake.modules.nixos."host.vm-opal" = { ... }: {
-    imports = [
-      inputs.disko.nixosModules.disko
-      ./_nixos/disk-config.nix
-    ];
-
     # --- Virtualisation ---------------------------------------------------
     # Guest agent for host-side shutdown/reboot, IP discovery, etc.
     services.qemuGuest.enable = true;
