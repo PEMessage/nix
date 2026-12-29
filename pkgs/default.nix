@@ -36,6 +36,9 @@
             inputs.nixpkgs-multiverse.multiverse.${system}.version "qemu" "10.0.3";
         };
 
+        # Enable SSH on a Xiaomi/Redmi MiWiFi router via web API injection.
+        miwifi-enable-ssh = pkgs.callPackage ./_package/miwifi-enable-ssh { };
+
         # Per-process eBPF traffic monitor; backs the pktz monitoring aspect.
         pktz = pkgs.callPackage ./_package/pktz { };
         # Pinned with nixpkgs-multiverse so the client matches the flashed
@@ -46,8 +49,8 @@
           proxmark3 = inputs.nixpkgs-multiverse.multiverse.${system}.version "proxmark3" "4.23346";
         };
         # The launcher stays the cached aagl build; ./_package/hsr only adds
-# our font fix and a current-nixpkgs FHS wrapper (see that file for the
-# cache and glibc constraints).
+        # our font fix and a current-nixpkgs FHS wrapper (see that file for the
+        # cache and glibc constraints).
         honkai-star-rail = pkgs.callPackage ./_package/hsr {
           launcher = inputs'.aagl.packages.honkers-railway-launcher;
           inherit pkgs aaglGst;
