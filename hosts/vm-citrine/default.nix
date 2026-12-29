@@ -79,12 +79,22 @@ args@{ inputs, config, ... }:
       services.fail2ban = {
         enable = true;
         bantime = "10min";
-        maxretry = 30;
+        maxretry = 15;
         bantime-increment = {
           enable = true;
           maxtime = "7d";
         };
-        jails.sshd.settings.findtime = 600;
+        jails.sshd.settings = {
+          findtime = 600;
+          # fail2ban 1.1.1's default systemd backend passes an explicit files
+          # list (system.journal + user-1000.journal); when system.journal
+          # rotates, the still-valid user journal hides the dead cursor, so
+          # _reopenJournal never runs and the jail silently stops seeing sshd
+          # logs. rotated=1 + journalflags=1 switches to directory mode with
+          # LOCAL_ONLY (system + user journals, no static files list), so
+          # systemd follows journal rotation natively.
+          backend = "systemd[rotated=1,journalflags=1]";
+        };
       };
 
       # --- Small VM (no swap) ------------------------------------------------
