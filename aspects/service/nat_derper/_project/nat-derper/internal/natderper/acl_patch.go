@@ -15,7 +15,7 @@ const (
 )
 
 // UpdateDerpNode patches the tailnet ACL policy derpMap entry identified by
-// node.HostName, preserving comments and layout in untouched parts via
+// node.Name, preserving comments and layout in untouched parts via
 // hujson.Patch.
 func UpdateDerpNode(policy string, desired Node) (string, int, bool, error) {
 	root, err := hujson.Parse([]byte(policy))
@@ -48,7 +48,7 @@ func UpdateDerpNode(policy string, desired Node) (string, int, bool, error) {
 	}
 
 	if regions != nil {
-		if regionKey, region, regionID, nodeIndex, nodeObj, ok := findNode(regions, desired.HostName); ok {
+		if regionKey, region, regionID, nodeIndex, nodeObj, ok := findNode(regions, desired.Name); ok {
 			regionPath := "/derpMap/Regions/" + escapePointer(regionKey)
 			setField(region, regionPath, "RegionID", regionID, &ops)
 			setField(region, regionPath, "RegionCode", desired.Name, &ops)
@@ -154,7 +154,7 @@ func setField(obj *hujson.Object, base, name string, desired any, ops *[]map[str
 	})
 }
 
-func findNode(regions *hujson.Object, hostName string) (string, *hujson.Object, int, int, *hujson.Object, bool) {
+func findNode(regions *hujson.Object, nodeName string) (string, *hujson.Object, int, int, *hujson.Object, bool) {
 	for i := range regions.Members {
 		regionKey := literalString(&regions.Members[i].Name)
 		regionVal := &regions.Members[i].Value
@@ -186,8 +186,8 @@ func findNode(regions *hujson.Object, hostName string) (string, *hujson.Object, 
 			if !ok {
 				continue
 			}
-			hv := member(nodeObj, "HostName")
-			if hv != nil && literalString(hv) == hostName {
+			nv := member(nodeObj, "Name")
+			if nv != nil && literalString(nv) == nodeName {
 				return regionKey, region, regionID, idx, nodeObj, true
 			}
 		}

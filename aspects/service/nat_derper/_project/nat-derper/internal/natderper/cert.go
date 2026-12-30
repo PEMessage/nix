@@ -70,7 +70,7 @@ func (s *SelfSignedCertificate) Ensure() (*Certificate, error) {
 				needGen = true
 			}
 			pub, ok := parsed.PublicKey.(*ecdsa.PublicKey)
-			if !ok || pub.Curve != elliptic.P521() {
+			if !ok || pub.Curve != elliptic.P256() {
 				needGen = true
 			}
 			if !time.Now().Before(parsed.NotAfter) {
@@ -123,7 +123,7 @@ func (s *SelfSignedCertificate) generate(certFile, keyFile string) error {
 	}
 	defer os.RemoveAll(tmpdir)
 
-	key, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err
 	}

@@ -66,7 +66,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (int, bool) {
 func cmdRun(cfg natderper.Settings, args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	fs.StringVar(&cfg.Hostname, "hostname", cfg.Hostname, "TLS SNI / certificate DNS name (also used as ACL node name)")
+	fs.StringVar(&cfg.Hostname, "hostname", cfg.Hostname, "ACL node/region name (TLS SNI/cert name is fixed to app.internal)")
 	fs.IntVar(&cfg.Port, "port", cfg.Port, "fixed public TCP/UDP port (0 = random in port-min..port-max)")
 	fs.IntVar(&cfg.PortMin, "port-min", cfg.PortMin, "minimum random port")
 	fs.IntVar(&cfg.PortMax, "port-max", cfg.PortMax, "maximum random port")

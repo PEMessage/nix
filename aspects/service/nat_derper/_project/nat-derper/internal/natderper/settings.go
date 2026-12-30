@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 )
 
+const tlsServerName = "app.internal"
+
 type Settings struct {
 	Hostname string
 	Port     int

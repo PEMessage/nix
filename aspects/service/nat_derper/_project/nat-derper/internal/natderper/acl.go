@@ -26,11 +26,12 @@ type SyncResult struct {
 	Updated bool
 }
 
-// BuildNode creates the node entry for the current endpoint. The hostname is
-// also the ACL node Name, RegionCode, and RegionName.
-func BuildNode(hostname string, port int, publicIP, certPin string, regionID int) Node {
+// BuildNode creates the node entry for the current endpoint. The name is the
+// unique ACL node/region identity; hostname is the TLS SNI / certificate name
+// (shared between self-signed nodes, which are distinguished by CertName).
+func BuildNode(name, hostname string, port int, publicIP, certPin string, regionID int) Node {
 	return Node{
-		Name:     hostname,
+		Name:     name,
 		RegionID: regionID,
 		HostName: hostname,
 		IPv4:     publicIP,
@@ -41,12 +42,12 @@ func BuildNode(hostname string, port int, publicIP, certPin string, regionID int
 	}
 }
 
-// DesiredNode keeps the stable Name/HostName from the existing node while
-// taking the volatile endpoint fields from the current state.
-func DesiredNode(node Node, hostname string) Node {
+// DesiredNode keeps the stable Name from the existing node while taking the
+// volatile endpoint fields from the current state.
+func DesiredNode(node Node, nodeName, hostname string) Node {
 	name := node.Name
 	if name == "" {
-		name = hostname
+		name = nodeName
 	}
 	host := node.HostName
 	if host == "" {
@@ -68,12 +69,12 @@ func DesiredNode(node Node, hostname string) Node {
 }
 
 type Synchronizer struct {
-	auth     *Auth
-	hostname string
+	auth *Auth
+	name string
 }
 
-func NewSynchronizer(auth *Auth, hostname string) *Synchronizer {
-	return &Synchronizer{auth: auth, hostname: hostname}
+func NewSynchronizer(auth *Auth, name string) *Synchronizer {
+	return &Synchronizer{auth: auth, name: name}
 }
 
 func (s *Synchronizer) SyncOnce(ctx context.Context, node Node) (SyncResult, Node) {
@@ -104,7 +105,7 @@ func (s *Synchronizer) SyncOnce(ctx context.Context, node Node) (SyncResult, Nod
 		}
 	}
 
-	desired := DesiredNode(node, s.hostname)
+	desired := DesiredNode(node, s.name, tlsServerName)
 	patched, rid, changed, err := UpdateDerpNode(raw.HuJSON, desired)
 	if err != nil {
 		return SyncResult{Status: "error", Message: fmt.Sprintf("cannot merge derpMap into ACL policy: %v", err)}, node

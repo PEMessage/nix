@@ -73,7 +73,7 @@ func (s *Service) Run() int {
 		log.Printf("selected random high port %d", s.port)
 	}
 
-	certificate, err := NewSelfSignedCertificate(s.settings.CertDir(), s.settings.Hostname).Ensure()
+	certificate, err := NewSelfSignedCertificate(s.settings.CertDir(), tlsServerName).Ensure()
 	if err != nil {
 		log.Printf("certificate setup failed: %v", err)
 		return 1
@@ -138,7 +138,6 @@ func (s *Service) Run() int {
 
 	argv := derperCommand(
 		s.settings.DerperBin,
-		s.settings.Hostname,
 		s.port,
 		s.settings.DataDir,
 		s.settings.CertDir(),
@@ -207,6 +206,7 @@ func (s *Service) onMappingStatus(status MappingStatus) {
 	if status.Ready && network != nil {
 		node := BuildNode(
 			s.settings.Hostname,
+			tlsServerName,
 			s.port,
 			status.PublicIP,
 			s.certPin,
@@ -218,11 +218,12 @@ func (s *Service) onMappingStatus(status MappingStatus) {
 			method = *status.Method
 			strategy = method
 		}
-		log.Printf("mapped via %s: %s:%d (hostname %s)", method, status.PublicIP, s.port, s.settings.Hostname)
+		log.Printf("mapped via %s: %s:%d (hostname %s, sni %s)", method, status.PublicIP, s.port, s.settings.Hostname, tlsServerName)
 		_ = s.state.Update(map[string]any{
 			"ready":     true,
 			"message":   status.Message,
 			"hostname":  s.settings.Hostname,
+			"node_name": s.settings.Hostname,
 			"port":      s.port,
 			"interface": network.Interface,
 			"gateway":   network.Gateway,
@@ -241,6 +242,7 @@ func (s *Service) onMappingStatus(status MappingStatus) {
 		"ready":     false,
 		"message":   status.Message,
 		"hostname":  s.settings.Hostname,
+		"node_name": s.settings.Hostname,
 		"port":      s.port,
 		"public_ip": status.PublicIP,
 		"strategy":  nil,
@@ -357,7 +359,7 @@ func utcNowISO() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
 }
 
-func derperCommand(derperBin, hostname string, port int, dataDir, certDir string) []string {
+func derperCommand(derperBin string, port int, dataDir, certDir string) []string {
 	return []string{
 		derperBin,
 		"-a", ":" + strconv.Itoa(port),
@@ -368,6 +370,6 @@ func derperCommand(derperBin, hostname string, port int, dataDir, certDir string
 		"-home", "blank",
 		"-stun-port", strconv.Itoa(port),
 		"-verify-clients",
-		"-hostname", hostname,
+		"-hostname", tlsServerName,
 	}
 }

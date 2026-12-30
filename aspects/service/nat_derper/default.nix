@@ -37,8 +37,8 @@
           type = lib.types.str;
           default = "derp.${config.networking.hostName}.internal";
           description = ''
-            Stable TLS SNI / certificate DNS name. It does not need a public
-            DNS record because clients dial the derpMap IPv4 field directly.
+            Local/ACL node name used to identify this node in the tailnet
+            derpMap. The TLS SNI/certificate name is fixed to app.internal.
           '';
         };
 
