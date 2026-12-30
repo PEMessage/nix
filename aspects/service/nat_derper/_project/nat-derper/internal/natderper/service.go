@@ -18,7 +18,7 @@ import (
 // Fixed runtime policy; these are not user-facing configuration.
 const (
 	natpmpLeaseSeconds = 1800
-	natpmpRenewEvery   = 5 * time.Minute
+	natpmpRenewEvery   = 60 * time.Second
 	mappingRetryEvery  = 30 * time.Second
 	aclSyncEvery       = 30 * time.Second
 	skipLogEvery       = 5 * time.Minute

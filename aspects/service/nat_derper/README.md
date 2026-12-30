@@ -5,14 +5,14 @@ Minimal NAT-traversing Tailscale DERP relay. Independent of
 
 ## Design (one process, one service, one state file)
 
-`nat-derper.service` runs one Python supervisor (`nat-derper run`) which:
+`nat-derper.service` runs one Go supervisor (`nat-derper run`) which:
 
 1. Creates/reuses a self-signed ECDSA P-521 **DNS-name** certificate in
    `/var/lib/nat-derper/certs/` (an existing cert with another curve is
    regenerated). Clients verify it by pinning
    `CertName: "sha256-raw:<cert DER SHA256>"`; it is **not** tied to the WAN IP.
-2. Maintains a TCP+UDP router mapping for `port` using **NAT-PMP**
-   (`natpmpc`), with a 1800s lease renewed every 300s and re-reading the
+2. Maintains a TCP+UDP router mapping for `port` using **NAT-PMP** (built-in
+   Go client), with a 1800s lease renewed every 60s and re-reading the
    router's public IPv4 from the NAT-PMP response.
 3. Starts `derper` as a child process listening on the same TCP+UDP port with
    `-verify-clients`.
@@ -37,27 +37,21 @@ needs UPnP or is NAT1-only, add a separate helper, not more branches here.
 
 ## Code layout
 
-Single file `_script/nat-derper`, organized into sections:
+Go module in `_project/nat-derper/`, built by `buildGoModule`:
 
-Generic, business-agnostic components:
-
-- process runner / managed child process
-- atomic, thread-safe JSON state file
-- local port availability / random port picker
-- self-signed ECDSA certificate manager
-- network detection + NAT-PMP port mapping and monitor
-- OAuth2 client-credentials token cache
-- Tailscale API client and credential file handling
-- HuJSON round-trip via the small Go helper in `_script/hujson-patch/`
-  (official `github.com/tailscale/hujson` Patch API: comments and trailing
-  commas are preserved; formatting is normalized with hujson Format)
-
-Business layer and composition:
-
-- DERP node model, ACL derpMap merge, derper invocation
-- `NatDerperService` composes certificate, port mapping monitor, ACL sync
-  worker and the derper child process
-- `run` / `status` / `map` / `login` CLI commands
+- `cmd/nat-derper/`: `main.go`, `cli.go` (`run` / `status` / `map`),
+  `login.go` (guided credential setup)
+- `internal/natderper/`:
+  - `service.go`: composition, fixed runtime policy, `Service.Run`, ACL loop
+  - `natpmp.go`: network detection, NAT-PMP port mapping and monitor
+  - `cert.go`: self-signed certificate manager
+  - `process.go`: managed `derper` child process
+  - `state.go`: atomic JSON state file
+  - `settings.go`: configuration/options wiring
+  - `acl.go` / `acl_patch.go`: DERP node model and HuJSON ACL patch via
+    official `github.com/tailscale/hujson` (comments preserved, canonical
+    formatting)
+  - `tailscale.go`: credential files, OAuth2 token cache, Tailscale API client
 
 ## Setup
 
@@ -140,7 +134,7 @@ Notes:
 - Clients dial `IPv4` from the derpMap; `HostName` is only TLS SNI/cert name,
   so no public DNS/DDNS record is needed.
 - Tailscale ACL update reads and posts HuJSON (`Accept`/`Content-Type:
-  application/hujson`); the Go helper patches only the `derpMap` entry with
+  application/hujson`); `acl_patch.go` patches only the `derpMap` entry with
   the official `tailscale/hujson` Patch API, preserving comments in the rest
   of the policy (formatting is normalized to HuJSON canonical style).
 - If the certificate is regenerated (expired / hostname changed), `nat-derper`
