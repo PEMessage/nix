@@ -28,7 +28,13 @@
     in
     {
       packages = {
-        qemu-system-mps2 = pkgs.callPackage ./_package/qemu-system-mps2.nix { };
+        # The fork is based on QEMU 10.0.50; pin a 10.0.x QEMU derivation from
+        # multiverse so its build flags and patches don't drift with the main
+        # nixpkgs (currently 11.x). 10.0.3 is the newest 10.0.x nixpkgs has.
+        qemu-system-mps2 = pkgs.callPackage ./_package/qemu-system-mps2.nix {
+          qemu =
+            inputs.nixpkgs-multiverse.multiverse.${system}.version "qemu" "10.0.3";
+        };
 
         # Per-process eBPF traffic monitor; backs the pktz monitoring aspect.
         pktz = pkgs.callPackage ./_package/pktz { };

@@ -6,28 +6,7 @@
 {
   qemu,
   fetchFromGitHub,
-  fetchFromGitLab,
 }:
-
-let
-  # Upstream release tarballs vendor QEMU's meson subprojects; a git checkout
-  # only carries the wrap files, which meson would then try to download. Fetch
-  # the exact revisions those wraps pin instead.
-  fetchSubproject =
-    repo: rev: hash:
-    fetchFromGitLab {
-      domain = "gitlab.com";
-      owner = "qemu-project";
-      inherit repo rev hash;
-    };
-
-  keycodemapdb = fetchSubproject "keycodemapdb" "f5772a62ec52591ff6870b7e8ef32482371f22c6"
-    "sha256-GbZ5mrUYLXMi0IX4IZzles0Oyc095ij2xAsiLNJwfKQ=";
-  softfloat = fetchSubproject "berkeley-softfloat-3" "b64af41c3276f97f0e181920400ee056b9c88037"
-    "sha256-Yflpx+mjU8mD5biClNpdmon24EHg4aWBZszbOur5VEA=";
-  testfloat = fetchSubproject "berkeley-testfloat-3" "e7af9751d9f9fd3b47911f51a5cfd08af256a9ab"
-    "sha256-inQAeYlmuiRtZm37xK9ypBltCJ+ycyvIeIYZK8a+RYU=";
-in
 
 (qemu.override {
   # The fork only changes the ARM MPS2 machines (CONFIG_MPS2 is compiled into
@@ -54,22 +33,16 @@ in
     hash = "sha256-wixPvghnNQpxOrvsyyAwNfiDAEbgnst6gxWxKF2ifT0=";
   };
 
-  # postUnpack still runs from the build directory; `source` is the unpacked
-  # tree (see "source root is source" in the build log).
+  # The GitHub archive is a git checkout, so it only carries subproject wrap
+  # files; meson would try to download them. The pinned QEMU release tarball
+  # vendors those exact subproject revisions (with the packagefiles meson.build
+  # overlays already applied), so extract them from there.
   postUnpack = ''
-    mkdir -p source/subprojects
-    cp -r ${keycodemapdb} source/subprojects/keycodemapdb
-    cp -r ${softfloat} source/subprojects/berkeley-softfloat-3
-    cp -r ${testfloat} source/subprojects/berkeley-testfloat-3
+    tar -xf ${qemu.src} --strip-components=2 -C source/subprojects \
+      qemu-${qemu.version}/subprojects/keycodemapdb \
+      qemu-${qemu.version}/subprojects/berkeley-softfloat-3 \
+      qemu-${qemu.version}/subprojects/berkeley-testfloat-3
     chmod -R u+w source/subprojects
-
-    # After a download meson overlays subprojects/packagefiles/<name> (the
-    # wrap's `patch_directory`); the directories already exist here, so the
-    # wrap machinery is skipped and we have to add the meson.build files.
-    cp -r source/subprojects/packagefiles/berkeley-softfloat-3/. \
-      source/subprojects/berkeley-softfloat-3/
-    cp -r source/subprojects/packagefiles/berkeley-testfloat-3/. \
-      source/subprojects/berkeley-testfloat-3/
   '';
 
   # Never let meson reach for the network: a missing subproject should fail the
