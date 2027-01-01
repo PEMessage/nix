@@ -103,8 +103,7 @@ args@{ inputs, config, ... }:
 
       # --- Secrets (sops) ----------------------------------------------------
       # `secret.yaml` is encrypted to this host's age key, which lives on the
-      # host at /var/lib/sops-nix/key.txt (core secrets aspect) and is shipped
-      # only at onboard time (script/onboard.sh). See the secrets repo README.
+      # host at /var/lib/sops-nix/key.txt (core secrets aspect)
       sops.defaultSopsFile = ./secret.yaml;
 
       # DERP endpoint values (public IP + port) are encrypted to the same host

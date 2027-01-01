@@ -1,5 +1,5 @@
 # Disk layout for the Alibaba Cloud ECS instance, applied by
-# nixos-anywhere + disko (see script/onboard.sh).
+# nixos-anywhere + disko
 #
 # The instance boots in UEFI mode (the vendor image had a vfat ESP mounted at
 # /boot/efi), so unlike a plain BIOS install this is a *hybrid* GPT: a 1 MiB
