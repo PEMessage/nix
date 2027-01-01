@@ -61,7 +61,7 @@ An aspect bundles one capability's **NixOS half** and **home-manager half**:
 | `users/` | one aspect per user (`user.nixos`, `user.pem`) |
 | `hosts/` | per-host modules + `nixosConfigurations` entry |
 | `pkgs/` | local packages (`callPackage`) |
-| `script/` | ops scripts (e.g. `onboard.sh`) |
+| `script/` | ops scripts: `kexec.sh` → `hardware.sh` → `install.sh` onboarding pipeline (plus `lib.sh`) |
 | `secrets/` | checkout of the separate secrets repo — gitignored here |
 
 ## Host slug
