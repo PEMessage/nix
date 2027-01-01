@@ -581,6 +581,22 @@
         "type": "github"
       }
     },
+    "nixpkgs_3": {
+      "locked": {
+        "lastModified": 1796087880,
+        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "owner": "nixos",
+        "repo": "nixpkgs",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nixos",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "aagl": "aagl",
@@ -603,6 +619,7 @@
         "nixpkgs-small": "nixpkgs-small",
         "nixpkgs-unstable": "nixpkgs-unstable",
         "sops-nix": "sops-nix",
+        "vinput": "vinput",
         "wsl-binder": "wsl-binder"
       }
     },
@@ -627,6 +644,27 @@
         "type": "github"
       }
     },
+    "sherpa-onnx": {
+      "inputs": {
+        "nixpkgs": [
+          "vinput",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1795533853,
+        "narHash": "sha256-fT5AedBBP3qo8UxZvEpWZWLGOz7BLDhfN4k6fnQpYj8=",
+        "owner": "vinput-universe",
+        "repo": "sherpa-onnx-flake",
+        "rev": "65b31cdeff5310909f9f25125dbad8afd5bb318b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "vinput-universe",
+        "repo": "sherpa-onnx-flake",
+        "type": "github"
+      }
+    },
     "sops-nix": {
       "inputs": {
         "nixpkgs": [
@@ -644,6 +682,26 @@
       "original": {
         "owner": "Mic92",
         "repo": "sops-nix",
+        "type": "github"
+      }
+    },
+    "vinput": {
+      "inputs": {
+        "nixpkgs": "nixpkgs_3",
+        "sherpa-onnx": "sherpa-onnx"
+      },
+      "locked": {
+        "lastModified": 1797202761,
+        "narHash": "sha256-GJ9M7hVcvXII43OcElI8O/XlCSXWCJSHR8qCb573EOI=",
+        "owner": "vinput-universe",
+        "repo": "vinput",
+        "rev": "72865a6daedecf8f9151669d7696fb22ff97eaae",
+        "type": "github"
+      },
+      "original": {
+        "owner": "vinput-universe",
+        "ref": "v3.0.1",
+        "repo": "vinput",
         "type": "github"
       }
     },
