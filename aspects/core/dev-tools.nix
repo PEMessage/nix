@@ -21,7 +21,6 @@
           # build
           just
 
-          # onboarding scripts (script/kexec.sh, script/install.sh)
           sops
           sshpass
 

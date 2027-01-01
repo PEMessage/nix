@@ -12,8 +12,8 @@
 # is given.
 #
 # Usage:
-#   script/hardware.sh -H root@1.2.3.4 -p 22 -d hosts/vm-citrine/_nixos
-#   script/hardware.sh -H root@1.2.3.4 -d ./hardware -F
+#   script/onboard-scan.sh -H root@1.2.3.4 -p 22 -d hosts/vm-citrine/_nixos
+#   script/onboard-scan.sh -H root@1.2.3.4 -d ./hardware -F
 #
 # Flags:
 #   -H, --target  root@IP      target host (the kexec installer)  (required)
@@ -45,8 +45,8 @@ creating <DIR> with mkdir -p if needed. Existing files are skipped unless
 -F/--force is given.
 
 Usage:
-  script/hardware.sh -H root@1.2.3.4 -p 22 -d hosts/vm-citrine/_nixos
-  script/hardware.sh -H root@1.2.3.4 -d ./hardware -F
+  script/onboard-scan.sh -H root@1.2.3.4 -p 22 -d hosts/vm-citrine/_nixos
+  script/onboard-scan.sh -H root@1.2.3.4 -d ./hardware -F
 
 Flags:
   -H, --target  root@IP      target host (the kexec installer)  (required)

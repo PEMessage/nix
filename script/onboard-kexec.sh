@@ -4,13 +4,13 @@
 # Needs no nixosConfiguration: it only fetches the kexec tarball locally (so
 # the target never has to reach GitHub) and runs nixos-anywhere's `kexec`
 # phase. The operator's SSH key (-i) is uploaded to the target and imported by
-# the installer, so hardware.sh and install.sh can log in afterwards.
+# the installer, so onboard-scan.sh and onboard-install.sh can log in afterwards.
 #
-# The target's disks are NOT touched here; they are wiped only by install.sh.
+# The target's disks are NOT touched here; they are wiped only by onboard-install.sh.
 #
 # Usage:
-#   ROOT_PASS='...' script/kexec.sh -H root@1.2.3.4 -p 22 -P 22 -y
-#   script/kexec.sh -H root@1.2.3.4
+#   ROOT_PASS='...' script/onboard-kexec.sh -H root@1.2.3.4 -p 22 -P 22 -y
+#   script/onboard-kexec.sh -H root@1.2.3.4
 #
 # ROOT_PASS is the original system's root password (the cloud image login).
 # It is read from $ROOT_PASS or prompted for on a tty and never accepted as an
@@ -51,8 +51,8 @@ usage() {
 Step 1/3: kexec a remote host into the NixOS installer (disks untouched).
 
 Usage:
-  ROOT_PASS='...' script/kexec.sh -H root@1.2.3.4 -p 22 -P 22 -y
-  script/kexec.sh -H root@1.2.3.4
+  ROOT_PASS='...' script/onboard-kexec.sh -H root@1.2.3.4 -p 22 -P 22 -y
+  script/onboard-kexec.sh -H root@1.2.3.4
 
 Flags:
   -H, --target  root@IP       target host                  (required)
@@ -68,8 +68,8 @@ reaches guest:22 (22 on a 1:1 NAT endpoint). Only needed when the provider maps
 ports.
 
 Next steps after this succeeds:
-  script/hardware.sh -H root@IP -p <post-kexec-port> -d <output-dir>
-  script/install.sh  -H root@IP -p <post-kexec-port> -c <config>
+  script/onboard-scan.sh -H root@IP -p <post-kexec-port> -d <output-dir>
+  script/onboard-install.sh  -H root@IP -p <post-kexec-port> -c <config>
 EOF
 }
 
@@ -186,8 +186,8 @@ kexec_target() {
 
     echo
     echo "kexec complete. Next:"
-    echo "  script/hardware.sh -H $TARGET -p $POST_KEXEC_PORT -d <output-dir>"
-    echo "  script/install.sh  -H $TARGET -p $POST_KEXEC_PORT -c <config>"
+    echo "  script/onboard-scan.sh -H $TARGET -p $POST_KEXEC_PORT -d <output-dir>"
+    echo "  script/onboard-install.sh  -H $TARGET -p $POST_KEXEC_PORT -c <config>"
 }
 
 main() {

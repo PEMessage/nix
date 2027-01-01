@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared plumbing for the kexec.sh -> hardware.sh -> install.sh pipeline.
+# Shared plumbing for the onboard-kexec.sh -> onboard-scan.sh -> onboard-install.sh pipeline.
 # Source after setting HERE and REPO.
 
 # -- helpers ---------------------------------------------------------------
@@ -50,7 +50,7 @@ validate_alias() {
 }
 
 # The operator's key is uploaded during kexec and stays authorized in the
-# in-RAM NixOS installer, so the later hardware.sh/install.sh runs can connect
+# in-RAM NixOS installer, so the later onboard-scan.sh/onboard-install.sh runs can connect
 # without a password.
 resolve_identity() {
     IDENTITY="${IDENTITY:-$HOME/.ssh/id_ed25519}"
