@@ -52,6 +52,38 @@
 
     services.openssh.enable = true;
 
+    # Receive a remote microphone as a normal PipeWire source. The sender
+    # streams VBAN (stream name "mic", UDP 6980) here. PipeWire's vban-recv
+    # binds INADDR_ANY for unicast packets regardless of source.ip, so the
+    # LAN-only restriction lives in nftables.
+    services.pipewire.extraConfig.pipewire."10-vban-mic" = {
+      "context.modules" = [
+        {
+          name = "libpipewire-module-vban-recv";
+          args = {
+            "source.port" = 6980;
+            "sess.latency.msec" = 10;
+            "stream.props" = {
+              "media.class" = "Audio/Source";
+              "node.name" = "vban-mic";
+              "node.description" = "VBAN Virtual Mic";
+            };
+            "stream.rules" = [
+              {
+                matches = [ { "sess.name" = "mic"; } ];
+                actions."create-stream" = { };
+              }
+            ];
+          };
+        }
+      ];
+    };
+
+    networking.firewall.extraInputRules = ''
+      ip saddr 192.168.0.0/16 udp dport 6980 accept
+      ip saddr != 192.168.0.0/16 udp dport 6980 reject
+    '';
+
     programs.mosh = {
       enable = true;
       openFirewall = true;
@@ -93,7 +125,7 @@
       config.flake.modules.nixos."user.pem"
       config.flake.modules.nixos.desktop
       config.flake.modules.nixos.desktop-extra
-
+      config.flake.modules.nixos.vinput
     ];
   };
 }
