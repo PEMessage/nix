@@ -30,6 +30,10 @@
         builtins.readFile ./_script/win11-iso-link.py
       );
 
+      guestSettings = pkgs.writeText "guesthouse-win11-guest-settings.ps1" (
+        builtins.readFile ./_script/win11-guest-settings.ps1
+      );
+
       provision = pkgs.writeShellScriptBin "guesthouse-win11-amd-gpu-provision" (
         lib.replaceStrings
           [
@@ -37,6 +41,7 @@
             "@GH@"
             "@PYTHON@"
             "@ISO_LINK@"
+            "@GUEST_SETTINGS@"
             "@NAME@"
             "@ISO_INPUT@"
             "@DRIVER_INPUT@"
@@ -55,6 +60,7 @@
             "${config.programs.guesthouse.package}/bin/guesthouse-vm"
             "${python}/bin/python3"
             "${isoLink}"
+            "${guestSettings}"
             (lib.escapeShellArg machineName)
             (lib.escapeShellArg (if iso == null then "" else iso))
             (lib.escapeShellArg amdDriver)
