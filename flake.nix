@@ -78,6 +78,14 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # GPU-PV: share the host GPU with Windows/Linux guests (see the
+    # desktop/guesthouse aspect). The flake ships a NixOS module and a
+    # repackaged release; follow our nixpkgs so its OVMF/QEMU deps match.
+    guesthouse = {
+      url = "github:ruxnlabs/guesthouse";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     aagl = {
       url = "github:ezKEa/aagl-gtk-on-nix/release-26.11";
       inputs.nixpkgs.url = "github:nixos/nixpkgs/04607e1165ac22c5fde6dcc54c9e0b3c0487c555";

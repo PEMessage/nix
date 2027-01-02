@@ -287,6 +287,26 @@
         "type": "github"
       }
     },
+    "guesthouse": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798690045,
+        "narHash": "sha256-lfdIREDLXTj8mQJsu+FLd0oMfQd0sx3lsuHEnxzW6FQ=",
+        "owner": "ruxnlabs",
+        "repo": "guesthouse",
+        "rev": "a44dc960186f7044e55e44d5f32406b3a0ed9c7c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ruxnlabs",
+        "repo": "guesthouse",
+        "type": "github"
+      }
+    },
     "home-manager": {
       "inputs": {
         "nixpkgs": [
@@ -609,6 +629,7 @@
         "fcitx5-themes-candlelight": "fcitx5-themes-candlelight",
         "flake-aspects": "flake-aspects",
         "flake-parts": "flake-parts_2",
+        "guesthouse": "guesthouse",
         "home-manager": "home-manager",
         "import-tree": "import-tree",
         "niri": "niri",

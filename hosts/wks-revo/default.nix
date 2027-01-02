@@ -12,6 +12,7 @@
       config.flake.modules.nixos.panelctl
       config.flake.modules.nixos.ha-bridge
       config.flake.modules.nixos.honkai-star-rail
+      config.flake.modules.nixos.guesthouse
     ];
 
     # Host-level DRM guards for the AMD DP AUX I2C error path. A partial AUX
