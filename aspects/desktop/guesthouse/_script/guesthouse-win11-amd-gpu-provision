@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# One-shot, idempotent provisioning for the declarative Guesthouse Windows 11
+# guest on the host's AMD GPU.
+#
+#   1. Download the Windows ISO and AMD Windows driver (or reuse local files).
+#   2. Create the Guesthouse machine if it does not exist yet.
+#   3. Resume Guesthouse's unattended Windows installation until it finishes.
+#
+# Safe to run again after an interruption: aria2 resumes downloads, an existing
+# machine is reused, and an unfinished install is continued.
+set -euo pipefail
+
+# Values substituted by aspects/desktop/guesthouse/win11-amd-gpu.nix.
+export PATH=@PATH@:"$PATH"
+readonly GH=@GH@
+readonly PYTHON=@PYTHON@
+readonly ISO_LINK=@ISO_LINK@
+readonly NAME=@NAME@
+readonly ISO_INPUT=@ISO_INPUT@
+readonly DRIVER_INPUT=@DRIVER_INPUT@
+readonly CORES=@CORES@
+readonly RAM_GIB=@RAM_GIB@
+readonly DISK_GIB=@DISK_GIB@
+readonly VRAM_GIB=@VRAM_GIB@
+readonly LEAN=@LEAN@
+readonly REMOTE_DESKTOP=@REMOTE_DESKTOP@
+readonly ISO_LOCALE=@ISO_LOCALE@
+readonly ISO_LANGUAGE=@ISO_LANGUAGE@
+readonly ISO_EDITION_ID=@ISO_EDITION_ID@
+
+readonly MEDIA_DIR="$HOME/.local/share/guesthouse/media"
+readonly ISO_NAME="Win11_26H2_Chinese_Simplified_x64.iso"
+readonly DRIVER_NAME="whql-amd-software-adrenalin-edition-26.10.2-win11-b.exe"
+
+log() {
+  printf '%s\n' "$*" >&2
+}
+
+is_url() {
+  [[ "$1" == http://* || "$1" == https://* ]]
+}
+
+download() {
+  local url="$1" dest="$2"
+
+  # aria2 leaves a .aria2 control file while a file is incomplete.
+  if [ -s "$dest" ] && [ ! -e "$dest.aria2" ]; then
+    return 0
+  fi
+
+  log "Downloading $url"
+  log "  -> $dest"
+
+  # Keep downloader output off stdout: callers capture resolve_media's result.
+  if aria2c \
+    --max-connection-per-server=16 \
+    --split=16 \
+    --continue=true \
+    --max-tries=0 \
+    --retry-wait=2 \
+    --allow-overwrite=true \
+    --auto-file-renaming=false \
+    --dir "$(dirname "$dest")" \
+    --out "$(basename "$dest")" \
+    "$url" >&2; then
+    return 0
+  fi
+
+  # Some CDNs reject aria2 (amd.com answers 567); fall back to curl.
+  log "aria2c failed; retrying with curl"
+  rm -f "$dest.aria2"
+  if [ -s "$dest" ]; then
+    curl --fail --location --retry 5 --retry-delay 2 --continue-at - \
+      --output "$dest" "$url" >&2
+  else
+    curl --fail --location --retry 5 --retry-delay 2 \
+      --output "$dest" "$url" >&2
+  fi
+}
+
+# Resolve a configured media input (URL or local path). URLs are downloaded
+# into MEDIA_DIR under the given filename; local paths are used as-is.
+resolve_media() {
+  local input="$1" filename="$2"
+
+  if is_url "$input"; then
+    local dest="$MEDIA_DIR/$filename"
+    download "$input" "$dest"
+    printf '%s\n' "$dest"
+  elif [ -n "$input" ]; then
+    if [ ! -f "$input" ]; then
+      log "Missing file: $input"
+      exit 1
+    fi
+    printf '%s\n' "$input"
+  fi
+}
+
+# A full Microsoft ISO is ~8.5 GiB and the AMD driver ~1 GiB; reject HTML error
+# pages or interrupted downloads that aria2 did not finish.
+require_size() {
+  local file="$1" min_bytes="$2" description="$3"
+  local size
+  size="$(stat -c%s "$file")"
+  if [ "$size" -lt "$min_bytes" ]; then
+    log "$description looks incomplete: $file ($size bytes)"
+    exit 1
+  fi
+}
+
+resolve_windows_iso() {
+  if [ -n "$ISO_INPUT" ]; then
+    resolve_media "$ISO_INPUT" "$ISO_NAME"
+    return
+  fi
+
+  local iso_file="$MEDIA_DIR/$ISO_NAME"
+  if [ ! -s "$iso_file" ] || [ -e "$iso_file.aria2" ]; then
+    local iso_url
+    iso_url="$("$PYTHON" "$ISO_LINK" "$ISO_LOCALE" "$ISO_LANGUAGE" "$ISO_EDITION_ID")"
+    download "$iso_url" "$iso_file"
+  fi
+  printf '%s\n' "$iso_file"
+}
+
+main() {
+  mkdir -p "$MEDIA_DIR"
+
+  local iso_file driver_file
+  iso_file="$(resolve_windows_iso)"
+  require_size "$iso_file" 1000000000 "Windows ISO"
+
+  driver_file="$(resolve_media "$DRIVER_INPUT" "$DRIVER_NAME")"
+  if [ -z "$driver_file" ]; then
+    log "No AMD driver configured"
+    exit 1
+  fi
+  require_size "$driver_file" 100000000 "AMD driver"
+
+  local machine_id
+  machine_id="$("$GH" list --json |
+    jq -r --arg name "$NAME" '.[] | select(.name == $name) | .id' |
+    head -n 1)"
+
+  if [ -z "$machine_id" ]; then
+    "$GH" new "$NAME" \
+      --kind windows \
+      --iso "$iso_file" \
+      --amd-driver "$driver_file" \
+      --cores "$CORES" \
+      --ram "$RAM_GIB" \
+      --disk "$DISK_GIB" \
+      --lean "$LEAN" \
+      --remote-desktop "$REMOTE_DESKTOP" \
+      --ssh off
+    "$GH" set "$NAME" vram "$VRAM_GIB"
+  fi
+
+  local installing
+  installing="$("$GH" show "$NAME" --json | jq -r '.installing')"
+  if [ "$installing" = "true" ]; then
+    "$GH" install "$NAME"
+  fi
+}
+
+main "$@"
